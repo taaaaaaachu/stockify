@@ -39,6 +39,13 @@ export default ts.config(
 		}
 	},
 	{
+		// shadcn-svelte の生成部品。href は呼び出し側で resolve() 済みのものを受け取る。
+		files: ['src/lib/components/ui/**'],
+		rules: {
+			'svelte/no-navigation-without-resolve': 'off'
+		}
+	},
+	{
 		// テストは fake-indexeddb を使うため、グローバル indexedDB への代入を許可する。
 		files: ['**/*.test.ts', '**/*.spec.ts'],
 		rules: {
