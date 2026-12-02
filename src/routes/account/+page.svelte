@@ -1,4 +1,9 @@
 <script lang="ts">
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '#lib/components/ui/card/index.js';
+	import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '#lib/components/ui/dialog/index.js';
 	import { onMount } from 'svelte';
 	import { refreshAll } from '$app/navigation';
 	import { store } from '#lib/app/store.svelte.js';
@@ -309,18 +314,18 @@
 		revoked: '無効化'
 	};
 
-	const section =
-		'background:var(--card); border:1px solid var(--border); border-radius:0.6rem; padding:0.9rem; margin-bottom:1rem;';
 </script>
 
-<h1 style="font-size:1.3rem;">アカウント</h1>
+<h1 class="mb-4 text-2xl font-semibold">アカウント</h1>
 
-<div style={section}>
-	<div>ユーザー名: <b>{store.user?.username ?? '—'}</b></div>
-	{#if store.user?.instanceRole === 'super_admin'}
-		<div style="font-size:0.85rem; color:var(--accent);">インスタンス管理者</div>
-	{/if}
-</div>
+<Card class="mb-4">
+	<CardContent class="flex items-center gap-2">
+		<div>ユーザー名: <b>{store.user?.username ?? '—'}</b></div>
+		{#if store.user?.instanceRole === 'super_admin'}
+			<Badge variant="secondary">インスタンス管理者</Badge>
+		{/if}
+	</CardContent>
+</Card>
 
 <CredentialsSection credentials={data.credentials} />
 
@@ -328,218 +333,224 @@
 
 <AgentConnectionsSection connections={data.agentConnections} households={store.households} mcpUrl={data.mcpUrl} credentials={data.credentials} />
 
-<div style={section}>
-	<h2 style="margin:0 0 0.5rem; font-size:1rem;">所属している世帯</h2>
-	<ul style="list-style:none; padding:0; margin:0 0 0.7rem;">
-		{#each store.households as h (h.id)}
-			<li style="display:flex; gap:0.5rem; align-items:center; font-size:0.9rem;">
-				<span>{h.name}</span>
-				<span style="color:var(--muted);">({h.role === 'owner' ? 'owner' : h.role === 'manager' ? 'manager' : 'メンバー'})</span>
-				{#if store.activeHousehold?.id === h.id}
-					<span style="color:var(--accent); font-size:0.75rem;">選択中</span>
-				{/if}
-			</li>
-		{/each}
-	</ul>
-	<form onsubmit={joinHousehold} style="display:flex; gap:0.5rem; margin-top:0.7rem;">
-		<input bind:value={inviteCode} placeholder="招待コードで別の世帯に参加" style="flex:1;" />
-		<button type="submit" disabled={busy} style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.4rem 0.8rem; cursor:pointer;">世帯に参加</button>
-	</form>
-	{#if joinError}<p style="color:var(--danger);">{joinError}</p>{/if}
-</div>
-
-{#if guestItemCount > 0 && store.activeHousehold}
-	<div style={section}>
-		<h2 style="margin:0 0 0.5rem; font-size:1rem;">ゲストデータの取り込み</h2>
-		<p style="font-size:0.9rem; color:var(--muted); margin:0 0 0.5rem;">
-			この端末のゲスト(ローカル)に {guestItemCount} 件の品目があります。現在の世帯「{store
-				.activeHousehold.name}」へ取り込めます。
-		</p>
-		<button
-			onclick={importGuest}
-			disabled={busy}
-			style="background:var(--ok); color:#fff; border:none; border-radius:0.5rem; padding:0.4rem 0.8rem; cursor:pointer;"
-			>取り込む</button
-		>
-		{#if importMsg}<span style="color:var(--ok); margin-left:0.5rem;">{importMsg}</span>{/if}
-	</div>
-{/if}
-
-{#if data.canManageInvites}
-	<div style={section}>
-		<h2 style="margin:0 0 0.5rem; font-size:1rem;">
-			招待(世帯「{store.activeHousehold?.name}」へ招く)
-		</h2>
-		<form onsubmit={createInvite} style="display:flex; gap:0.5rem; align-items:center; margin-bottom:0.7rem;">
-			<input
-				bind:value={inviteExpiry}
-				type="number"
-				min="1"
-				placeholder="有効日数(空欄=無期限)"
-				style="flex:1;"
-			/>
-			<button
-				type="submit"
-				disabled={busy}
-				style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.4rem 0.8rem; cursor:pointer;"
-				>招待コードを発行</button
-			>
-		</form>
-		{#if lastCode}
-			<div style="font-size:0.9rem; display:flex; flex-direction:column; gap:0.4rem; margin-bottom:0.7rem;">
-				<span style="display:flex; gap:0.5rem; align-items:center;">
-					発行しました: <code style="font-weight:700; user-select:all;">{lastCode}</code>
-					<button type="button" onclick={() => copyToClipboard(lastCode!)} style="border:1px solid var(--border); background:var(--card); border-radius:0.4rem; padding:0.25rem 0.5rem; cursor:pointer;">{copiedCode === lastCode ? 'コピーしました' : 'コードをコピー'}</button>
-				</span>
-				<InviteLinkShare code={lastCode} />
-			</div>
-		{/if}
-		{#if data.invites.length > 0}
-			<ul style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:0.3rem;">
-				{#each data.invites as inv (inv.id)}
-					<li style="display:flex; gap:0.5rem; align-items:center; font-size:0.85rem;">
-						<code>{inv.code}</code>
-						<span style="color:var(--muted);">{stateLabel[inv.state]}</span>
-						{#if inv.invitee}<span style="color:var(--muted);">→ {inv.invitee}</span>{/if}
-						{#if inv.expiresAt}<span style="color:var(--muted);">〜{formatDate(inv.expiresAt)}</span>{/if}
-						{#if inv.state === 'active'}
-							<button onclick={() => (openLinkId = openLinkId === inv.id ? null : inv.id)} style="border:none; background:none; color:var(--accent); cursor:pointer;">リンク</button>
-						{/if}
-						<span style="margin-left:auto; display:flex; gap:0.4rem;">
-							{#if inv.state === 'active'}
-								<button onclick={() => revoke(inv.id)} style="border:none; background:none; color:var(--warn); cursor:pointer;">無効化</button>
-							{/if}
-							<button onclick={() => remove(inv.id)} style="border:none; background:none; color:var(--danger); cursor:pointer;">削除</button>
-						</span>
-					</li>
-					{#if openLinkId === inv.id && inv.state === 'active'}
-						<li><InviteLinkShare code={inv.code} /></li>
-					{/if}
-				{/each}
-			</ul>
-	{/if}
-	</div>
-{/if}
-
-{#if data.canManageMembers}
-	<div style={section}>
-		<h2 style="margin:0 0 0.5rem; font-size:1rem;">世帯メンバー</h2>
-		<ul style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:0.4rem;">
-			{#each householdMembers as member (member.userId)}
-				<li style="display:flex; gap:0.5rem; align-items:center;">
-					<span>{member.username}</span>
-					<span style="color:var(--muted);">({member.role === 'owner' ? 'owner' : member.role === 'manager' ? 'manager' : 'メンバー'})</span>
-					{#if member.role === 'member'}
-						<button onclick={() => promoteMember(member)} disabled={busy} style="margin-left:auto; border:1px solid var(--accent); background:var(--card); color:var(--accent); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">managerに任命</button>
-					{/if}
-					{#if member.role === 'manager'}
-						<button onclick={() => demoteManager(member)} disabled={busy} style="margin-left:auto; border:1px solid var(--warn); background:var(--card); color:var(--warn); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">managerを解任</button>
-					{/if}
-					{#if member.role !== 'owner'}
-						<button onclick={() => removeMember(member)} disabled={busy} style="border:1px solid var(--danger); background:var(--card); color:var(--danger); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">除名</button>
-					{/if}
-					{#if member.role !== 'owner'}
-						<button onclick={() => requestTransfer(member)} disabled={busy} style="border:1px solid var(--warn); background:var(--card); color:var(--warn); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">owner候補に指名</button>
+<Card class="mb-4">
+	<CardHeader><CardTitle>所属している世帯</CardTitle></CardHeader>
+	<CardContent class="flex flex-col gap-3">
+		<ul class="flex flex-col gap-1">
+			{#each store.households as h (h.id)}
+				<li class="flex items-center gap-2 text-sm">
+					<span>{h.name}</span>
+					<span class="text-muted-foreground">({h.role === 'owner' ? 'owner' : h.role === 'manager' ? 'manager' : 'メンバー'})</span>
+					{#if store.activeHousehold?.id === h.id}
+						<Badge variant="secondary">選択中</Badge>
 					{/if}
 				</li>
 			{/each}
 		</ul>
-		{#if memberError}<p style="color:var(--danger);">{memberError}</p>{/if}
-	</div>
-{/if}
-
-{#if data.pendingTransfers.length > 0}
-	<div style={section}>
-		<h2 style="margin:0 0 0.5rem; font-size:1rem;">owner交代の申請</h2>
-		{#each data.pendingTransfers as transfer (transfer.id)}
-			<div style="display:flex; gap:0.5rem; align-items:center;">
-				<span>世帯「{transfer.householdName}」のownerになる申請です。</span>
-				<button onclick={() => acceptTransfer(transfer.id, true)} disabled={busy}>承認</button>
-				<button onclick={() => acceptTransfer(transfer.id, false)} disabled={busy}>拒否</button>
-			</div>
-		{/each}
-	</div>
-{/if}
-
-{#if data.user?.instanceRole === 'super_admin'}
-	<div style={section}>
-		<h2 style="margin:0 0 0.5rem; font-size:1rem;">世帯管理</h2>
-		<form onsubmit={createAdminHousehold} style="display:flex; gap:0.5rem; margin-bottom:0.7rem;">
-			<input bind:value={adminHouseholdName} placeholder="世帯名" style="flex:1;" />
-			<button type="submit" disabled={busy} style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.4rem 0.8rem; cursor:pointer;">世帯を作成</button>
+		<form onsubmit={joinHousehold} class="flex gap-2">
+			<Input bind:value={inviteCode} placeholder="招待コードで別の世帯に参加" class="flex-1" />
+			<Button type="submit" disabled={busy}>世帯に参加</Button>
 		</form>
-		{#each adminHouseholds as household (household.id)}
-			<div style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; font-size:0.85rem; border-top:1px solid var(--border); padding:0.4rem 0;">
-				<span>{household.name}</span><span style="color:var(--muted);">所属{household.memberCount}人 / owner{household.ownerCount}人 / 品目{household.itemCount}件 / 招待{household.activeInviteCount}件</span>
-				<button onclick={() => createAdminInvite(household)} style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.3rem 0.6rem; cursor:pointer;">招待コード発行</button>
-				{#if adminInviteCodes[household.id]}
-					<code style="user-select:all;">{adminInviteCodes[household.id]}</code>
-					<button type="button" onclick={() => copyToClipboard(adminInviteCodes[household.id])} style="border:1px solid var(--border); background:var(--card); color:var(--text); border-radius:0.4rem; padding:0.25rem 0.5rem; cursor:pointer;">{copiedCode === adminInviteCodes[household.id] ? 'コピーしました' : 'コピー'}</button>
-					<InviteLinkShare code={adminInviteCodes[household.id]} />
-				{/if}
-				<button onclick={() => deleteAdminHousehold(household)} style="margin-left:auto; border:1px solid var(--danger); background:var(--card); color:var(--danger); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">削除</button>
-			</div>
-		{/each}
-		{#if adminHouseholdError}<p style="color:var(--danger);">{adminHouseholdError}</p>{/if}
-	</div>
-	<div style={section}>
-		<h2 style="margin:0 0 0.5rem; font-size:1rem;">ユーザーパスワードのリセット</h2>
-		<p style="font-size:0.85rem; color:var(--muted);">一時パスワードを発行すると、対象ユーザーの登録済みパスキーはすべて削除され、全セッションが無効になり、次回ログイン時に変更が必要になります。リセットリンク(24時間有効・1回限り)は、本人が使った時点で同じ初期化を行い、本人が新しいパスワードかパスキーを設定します。発行しただけでは本人のログインは変わりません。</p>
-		{#if adminUsers.length === 0}
-			<p style="color:var(--muted);">自分以外のユーザーはいません。</p>
-		{:else}
-			<ul style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:0.4rem;">
-				{#each adminUsers as user (user.id)}
-					<li style="display:flex; gap:0.5rem; align-items:center; flex-wrap:wrap;">
-						<span>{user.username}</span>
-						{#if user.resetLinkExpiresAt}
-							<small style="color:var(--muted);">リンク発行中(〜{formatExpiry(user.resetLinkExpiresAt)})</small>
-							<button onclick={() => revokeResetLink(user)} disabled={busy} style="border:none; background:none; color:var(--muted); text-decoration:underline; cursor:pointer; padding:0;">取り消し</button>
+		{#if joinError}<p class="text-sm text-destructive">{joinError}</p>{/if}
+	</CardContent>
+</Card>
+
+{#if guestItemCount > 0 && store.activeHousehold}
+	<Card class="mb-4">
+		<CardHeader>
+			<CardTitle>ゲストデータの取り込み</CardTitle>
+			<CardDescription>
+				この端末のゲスト(ローカル)に {guestItemCount} 件の品目があります。現在の世帯「{store
+					.activeHousehold.name}」へ取り込めます。
+			</CardDescription>
+		</CardHeader>
+		<CardContent class="flex items-center gap-3">
+			<Button onclick={importGuest} disabled={busy}>取り込む</Button>
+			{#if importMsg}<span class="text-sm text-green-600">{importMsg}</span>{/if}
+		</CardContent>
+	</Card>
+{/if}
+
+{#if data.canManageInvites}
+	<Card class="mb-4">
+		<CardHeader><CardTitle>招待(世帯「{store.activeHousehold?.name}」へ招く)</CardTitle></CardHeader>
+		<CardContent class="flex flex-col gap-3">
+			<form onsubmit={createInvite} class="flex items-center gap-2">
+				<Input bind:value={inviteExpiry} type="number" min="1" placeholder="有効日数(空欄=無期限)" class="flex-1" />
+				<Button type="submit" disabled={busy}>招待コードを発行</Button>
+			</form>
+			{#if lastCode}
+				<div class="flex flex-col gap-2 text-sm">
+					<span class="flex flex-wrap items-center gap-2">
+						発行しました: <code class="font-mono font-bold select-all">{lastCode}</code>
+						<Button type="button" variant="outline" size="sm" onclick={() => copyToClipboard(lastCode!)}>{copiedCode === lastCode ? 'コピーしました' : 'コードをコピー'}</Button>
+					</span>
+					<InviteLinkShare code={lastCode} />
+				</div>
+			{/if}
+			{#if data.invites.length > 0}
+				<ul class="flex flex-col divide-y">
+					{#each data.invites as inv (inv.id)}
+						<li class="flex flex-wrap items-center gap-2 py-1 text-sm">
+							<code class="font-mono">{inv.code}</code>
+							<span class="text-muted-foreground">{stateLabel[inv.state]}</span>
+							{#if inv.invitee}<span class="text-muted-foreground">→ {inv.invitee}</span>{/if}
+							{#if inv.expiresAt}<span class="text-muted-foreground">〜{formatDate(inv.expiresAt)}</span>{/if}
+							{#if inv.state === 'active'}
+								<Button variant="link" size="sm" onclick={() => (openLinkId = openLinkId === inv.id ? null : inv.id)}>リンク</Button>
+							{/if}
+							<span class="ml-auto flex gap-1">
+								{#if inv.state === 'active'}
+									<Button variant="ghost" size="sm" class="text-amber-700 dark:text-amber-500" onclick={() => revoke(inv.id)}>無効化</Button>
+								{/if}
+								<Button variant="ghost" size="sm" class="text-destructive" onclick={() => remove(inv.id)}>削除</Button>
+							</span>
+						</li>
+						{#if openLinkId === inv.id && inv.state === 'active'}
+							<li class="py-2"><InviteLinkShare code={inv.code} /></li>
 						{/if}
-						<button onclick={() => resetUser(user)} disabled={busy} style="margin-left:auto; border:1px solid var(--warn); background:var(--card); color:var(--warn); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">一時パスワードを発行</button>
-						<button onclick={() => issueResetLink(user)} disabled={busy} style="border:1px solid var(--warn); background:var(--card); color:var(--warn); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">{user.resetLinkExpiresAt ? 'リンクを再発行' : 'リセットリンクを発行'}</button>
-						<button onclick={() => deleteAdminUser(user)} disabled={busy} style="border:1px solid var(--danger); background:var(--card); color:var(--danger); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">削除</button>
+					{/each}
+				</ul>
+			{/if}
+		</CardContent>
+	</Card>
+{/if}
+
+{#if data.canManageMembers}
+	<Card class="mb-4">
+		<CardHeader><CardTitle>世帯メンバー</CardTitle></CardHeader>
+		<CardContent class="flex flex-col gap-3">
+			<ul class="flex flex-col divide-y">
+				{#each householdMembers as member (member.userId)}
+					<li class="flex flex-wrap items-center gap-2 py-2">
+						<span>{member.username}</span>
+						<span class="text-muted-foreground">({member.role === 'owner' ? 'owner' : member.role === 'manager' ? 'manager' : 'メンバー'})</span>
+						<span class="ml-auto flex flex-wrap gap-2">
+							{#if member.role === 'member'}
+								<Button variant="outline" size="sm" onclick={() => promoteMember(member)} disabled={busy}>managerに任命</Button>
+							{/if}
+							{#if member.role === 'manager'}
+								<Button variant="outline" size="sm" onclick={() => demoteManager(member)} disabled={busy}>managerを解任</Button>
+							{/if}
+							{#if member.role !== 'owner'}
+								<Button variant="destructive" size="sm" onclick={() => removeMember(member)} disabled={busy}>除名</Button>
+								<Button variant="outline" size="sm" onclick={() => requestTransfer(member)} disabled={busy}>owner候補に指名</Button>
+							{/if}
+						</span>
 					</li>
 				{/each}
 			</ul>
-		{/if}
-		{#if adminError}<p style="color:var(--danger);">{adminError}</p>{/if}
-		{#if resetResult}
-			<p style="color:var(--warn);">ユーザー <b>{resetResult.username}</b> のパスキーを削除し、一時パスワードを発行しました（この画面でのみ表示）:</p>
-			<code style="display:block; user-select:all; padding:0.5rem; background:var(--bg);">{resetResult.password}</code>
-		{/if}
-		{#if issuedLink}
-			<p style="color:var(--warn);">ユーザー <b>{issuedLink.username}</b> のリセットリンクです(24時間有効・1回限り。この画面でのみ表示)。本人に渡してください:</p>
-			<div style="display:flex; gap:0.5rem; align-items:center;">
-				<code style="flex:1; min-width:0; overflow-wrap:anywhere; user-select:all; padding:0.5rem; background:var(--bg);">{issuedLink.url}</code>
-				<button type="button" onclick={() => copyToClipboard(issuedLink!.url)} style="border:1px solid var(--border); background:var(--card); color:var(--text); border-radius:0.4rem; padding:0.25rem 0.5rem; cursor:pointer;">{copiedCode === issuedLink.url ? 'コピーしました' : 'コピー'}</button>
-			</div>
-		{/if}
-	</div>
+			{#if memberError}<p class="text-sm text-destructive">{memberError}</p>{/if}
+		</CardContent>
+	</Card>
 {/if}
 
-<div style={`${section} margin-top:2rem;`}>
-	<button type="button" onclick={() => { showDeleteAccount = true; deleteError = ''; }} style="border:1px solid var(--danger); background:var(--card); color:var(--danger); border-radius:0.4rem; padding:0.4rem 0.8rem; cursor:pointer;">アカウントを削除</button>
-</div>
-
-{#if showDeleteAccount}
-	<div role="presentation" onclick={(event) => { if (event.target === event.currentTarget) showDeleteAccount = false; }} style="position:fixed; inset:0; z-index:10; display:flex; align-items:center; justify-content:center; padding:1rem; background:rgba(0,0,0,0.45);">
-		<div role="dialog" aria-modal="true" aria-labelledby="delete-account-title" style="width:min(100%, 28rem); background:var(--card); border:1px solid var(--border); border-radius:0.6rem; padding:1rem; box-shadow:0 0.75rem 2rem rgba(0,0,0,0.2);">
-			<h2 id="delete-account-title" style="margin:0 0 0.5rem; font-size:1rem;">アカウントの削除</h2>
-			<p style="font-size:0.85rem; color:var(--muted);">この操作は取り消せません。ownerになっている世帯がある場合は、先にownerを委任してください。</p>
-			<form onsubmit={deleteAccount} style="display:flex; flex-direction:column; gap:0.5rem;">
-				<input bind:value={deleteUsername} placeholder="ユーザー名" autocomplete="username" required />
-				{#if hasPassword}
-					<input bind:value={deletePassword} type="password" placeholder="現在のパスワード" autocomplete="current-password" required />
-				{:else}
-					<small style="color:var(--muted);">削除の前に、必要に応じてパスキーで本人確認します。</small>
-				{/if}
-				<div style="display:flex; justify-content:flex-end; gap:0.5rem;">
-					<button type="button" onclick={() => { showDeleteAccount = false; deleteError = ''; }}>キャンセル</button>
-					<button type="submit" disabled={busy} style="border:1px solid var(--danger); background:var(--card); color:var(--danger); border-radius:0.4rem; padding:0.4rem 0.8rem; cursor:pointer;">削除する</button>
+{#if data.pendingTransfers.length > 0}
+	<Card class="mb-4">
+		<CardHeader><CardTitle>owner交代の申請</CardTitle></CardHeader>
+		<CardContent class="flex flex-col gap-2">
+			{#each data.pendingTransfers as transfer (transfer.id)}
+				<div class="flex flex-wrap items-center gap-2">
+					<span>世帯「{transfer.householdName}」のownerになる申請です。</span>
+					<Button size="sm" onclick={() => acceptTransfer(transfer.id, true)} disabled={busy}>承認</Button>
+					<Button variant="outline" size="sm" onclick={() => acceptTransfer(transfer.id, false)} disabled={busy}>拒否</Button>
 				</div>
-			</form>
-			{#if deleteError}<p style="color:var(--danger);">{deleteError}</p>{/if}
-		</div>
-	</div>
+			{/each}
+		</CardContent>
+	</Card>
 {/if}
+
+{#if data.user?.instanceRole === 'super_admin'}
+	<Card class="mb-4">
+		<CardHeader><CardTitle>世帯管理</CardTitle></CardHeader>
+		<CardContent class="flex flex-col gap-3">
+			<form onsubmit={createAdminHousehold} class="flex gap-2">
+				<Input bind:value={adminHouseholdName} placeholder="世帯名" class="flex-1" />
+				<Button type="submit" disabled={busy}>世帯を作成</Button>
+			</form>
+			<div class="flex flex-col divide-y border-t">
+				{#each adminHouseholds as household (household.id)}
+					<div class="flex flex-wrap items-center gap-2 py-2 text-sm">
+						<span>{household.name}</span><span class="text-muted-foreground">所属{household.memberCount}人 / owner{household.ownerCount}人 / 品目{household.itemCount}件 / 招待{household.activeInviteCount}件</span>
+						<Button size="sm" onclick={() => createAdminInvite(household)}>招待コード発行</Button>
+						{#if adminInviteCodes[household.id]}
+							<code class="font-mono select-all">{adminInviteCodes[household.id]}</code>
+							<Button type="button" variant="outline" size="sm" onclick={() => copyToClipboard(adminInviteCodes[household.id])}>{copiedCode === adminInviteCodes[household.id] ? 'コピーしました' : 'コピー'}</Button>
+							<InviteLinkShare code={adminInviteCodes[household.id]} />
+						{/if}
+						<Button variant="destructive" size="sm" class="ml-auto" onclick={() => deleteAdminHousehold(household)}>削除</Button>
+					</div>
+				{/each}
+			</div>
+			{#if adminHouseholdError}<p class="text-sm text-destructive">{adminHouseholdError}</p>{/if}
+		</CardContent>
+	</Card>
+	<Card class="mb-4">
+		<CardHeader>
+			<CardTitle>ユーザーパスワードのリセット</CardTitle>
+			<CardDescription>一時パスワードを発行すると、対象ユーザーの登録済みパスキーはすべて削除され、全セッションが無効になり、次回ログイン時に変更が必要になります。リセットリンク(24時間有効・1回限り)は、本人が使った時点で同じ初期化を行い、本人が新しいパスワードかパスキーを設定します。発行しただけでは本人のログインは変わりません。</CardDescription>
+		</CardHeader>
+		<CardContent class="flex flex-col gap-3">
+			{#if adminUsers.length === 0}
+				<p class="text-muted-foreground">自分以外のユーザーはいません。</p>
+			{:else}
+				<ul class="flex flex-col divide-y">
+					{#each adminUsers as user (user.id)}
+						<li class="flex flex-wrap items-center gap-2 py-2">
+							<span>{user.username}</span>
+							{#if user.resetLinkExpiresAt}
+								<small class="text-muted-foreground">リンク発行中(〜{formatExpiry(user.resetLinkExpiresAt)})</small>
+								<Button variant="link" size="sm" class="h-auto p-0 text-muted-foreground" onclick={() => revokeResetLink(user)} disabled={busy}>取り消し</Button>
+							{/if}
+							<span class="ml-auto flex flex-wrap gap-2">
+								<Button variant="outline" size="sm" onclick={() => resetUser(user)} disabled={busy}>一時パスワードを発行</Button>
+								<Button variant="outline" size="sm" onclick={() => issueResetLink(user)} disabled={busy}>{user.resetLinkExpiresAt ? 'リンクを再発行' : 'リセットリンクを発行'}</Button>
+								<Button variant="destructive" size="sm" onclick={() => deleteAdminUser(user)} disabled={busy}>削除</Button>
+							</span>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+			{#if adminError}<p class="text-sm text-destructive">{adminError}</p>{/if}
+			{#if resetResult}
+				<p class="text-sm text-amber-700 dark:text-amber-500">ユーザー <b>{resetResult.username}</b> のパスキーを削除し、一時パスワードを発行しました（この画面でのみ表示）:</p>
+				<code class="block rounded-md bg-muted p-2 font-mono select-all">{resetResult.password}</code>
+			{/if}
+			{#if issuedLink}
+				<p class="text-sm text-amber-700 dark:text-amber-500">ユーザー <b>{issuedLink.username}</b> のリセットリンクです(24時間有効・1回限り。この画面でのみ表示)。本人に渡してください:</p>
+				<div class="flex items-center gap-2">
+					<code class="min-w-0 flex-1 rounded-md bg-muted p-2 font-mono text-xs break-all select-all">{issuedLink.url}</code>
+					<Button type="button" variant="outline" size="sm" onclick={() => copyToClipboard(issuedLink!.url)}>{copiedCode === issuedLink.url ? 'コピーしました' : 'コピー'}</Button>
+				</div>
+			{/if}
+		</CardContent>
+	</Card>
+{/if}
+
+<Card class="mt-8 mb-4">
+	<CardContent>
+		<Button type="button" variant="destructive" onclick={() => { showDeleteAccount = true; deleteError = ''; }}>アカウントを削除</Button>
+	</CardContent>
+</Card>
+
+<Dialog bind:open={showDeleteAccount}>
+	<DialogContent class="sm:max-w-md">
+		<DialogHeader>
+			<DialogTitle>アカウントの削除</DialogTitle>
+			<DialogDescription>この操作は取り消せません。ownerになっている世帯がある場合は、先にownerを委任してください。</DialogDescription>
+		</DialogHeader>
+		<form onsubmit={deleteAccount} class="flex flex-col gap-3">
+			<Input bind:value={deleteUsername} placeholder="ユーザー名" autocomplete="username" required />
+			{#if hasPassword}
+				<Input bind:value={deletePassword} type="password" placeholder="現在のパスワード" autocomplete="current-password" required />
+			{:else}
+				<small class="text-muted-foreground">削除の前に、必要に応じてパスキーで本人確認します。</small>
+			{/if}
+			<div class="flex justify-end gap-2">
+				<Button type="button" variant="outline" onclick={() => { showDeleteAccount = false; deleteError = ''; }}>キャンセル</Button>
+				<Button type="submit" variant="destructive" disabled={busy}>削除する</Button>
+			</div>
+		</form>
+		{#if deleteError}<p class="text-sm text-destructive">{deleteError}</p>{/if}
+	</DialogContent>
+</Dialog>

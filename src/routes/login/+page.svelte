@@ -1,4 +1,9 @@
 <script lang="ts">
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Card, CardContent, CardHeader } from '#lib/components/ui/card/index.js';
+	import { Separator } from '#lib/components/ui/separator/index.js';
+	import KeyRound from '@lucide/svelte/icons/key-round';
 	import { onMount } from 'svelte';
 	import { enhance } from '$app/forms';
 	import { goto } from '$app/navigation';
@@ -35,45 +40,39 @@
 	});
 </script>
 
-<h1 style="font-size:1.3rem;">ログイン</h1>
+<Card class="mx-auto mt-8 max-w-sm">
+	<CardHeader>
+		<h1 class="text-xl font-semibold">ログイン</h1>
+	</CardHeader>
+	<CardContent class="flex flex-col gap-4">
+		{#if data.deleted}<p class="text-sm text-green-600">アカウントを削除しました。</p>{/if}
 
-{#if data.deleted}<p style="color:var(--ok);">アカウントを削除しました。</p>{/if}
+		<div class="flex flex-col gap-2">
+			<Button type="button" size="lg" onclick={onPasskeyButton} disabled={busy}>
+				<KeyRound />{busy ? '確認中…' : 'パスキーでログイン'}
+			</Button>
+			{#if passkeyError}<p class="text-sm text-destructive">{passkeyError}</p>{/if}
+		</div>
 
-<div style="display:flex; flex-direction:column; gap:0.5rem; max-width:22rem; margin-bottom:1.2rem;">
-	<button
-		type="button"
-		onclick={onPasskeyButton}
-		disabled={busy}
-		style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.6rem; cursor:pointer;"
-		>{busy ? '確認中…' : 'パスキーでログイン'}</button
-	>
-	{#if passkeyError}<p style="color:var(--danger); margin:0;">{passkeyError}</p>{/if}
-	<p style="color:var(--muted); font-size:0.85rem; text-align:center; margin:0.4rem 0 0;">または パスワードでログイン</p>
-</div>
+		<div class="flex items-center gap-2 text-xs text-muted-foreground">
+			<Separator class="flex-1" />または パスワードでログイン<Separator class="flex-1" />
+		</div>
 
-<form
-	method="POST"
-	use:enhance
-	style="display:flex; flex-direction:column; gap:0.8rem; max-width:22rem;"
->
-	<label style="display:flex; flex-direction:column; gap:0.25rem;">
-		<span>ユーザー名</span>
-		<input name="username" value={form?.username ?? ''} required autocomplete="username webauthn" />
-	</label>
-	<label style="display:flex; flex-direction:column; gap:0.25rem;">
-		<span>パスワード</span>
-		<input name="password" type="password" required autocomplete="current-password" />
-	</label>
+		<form method="POST" use:enhance class="flex flex-col gap-3">
+			<label class="grid gap-1.5 text-sm font-medium">
+				ユーザー名
+				<Input name="username" value={form?.username ?? ''} required autocomplete="username webauthn" />
+			</label>
+			<label class="grid gap-1.5 text-sm font-medium">
+				パスワード
+				<Input name="password" type="password" required autocomplete="current-password" />
+			</label>
 
-	{#if form?.error}<p style="color:var(--danger); margin:0;">{form.error}</p>{/if}
+			{#if form?.error}<p class="text-sm text-destructive">{form.error}</p>{/if}
 
-	<button
-		type="submit"
-		style="background:var(--card); color:var(--accent); border:1px solid var(--accent); border-radius:0.5rem; padding:0.6rem; cursor:pointer;"
-	>ログイン</button>
+			<Button type="submit" variant="outline" size="lg">ログイン</Button>
 
-	<a
-		href={resolve('register')}
-		style="color:var(--muted); font-size:0.9rem;"
-	>アカウント登録はこちら</a>
-</form>
+			<a href={resolve('register')} class="text-sm text-muted-foreground underline-offset-4 hover:underline">アカウント登録はこちら</a>
+		</form>
+	</CardContent>
+</Card>

@@ -1,4 +1,9 @@
 <script lang="ts">
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Card, CardContent, CardHeader, CardTitle } from '#lib/components/ui/card/index.js';
+	import { Checkbox } from '#lib/components/ui/checkbox/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
 	import { onMount } from 'svelte';
 	import { refreshAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -125,98 +130,106 @@
 	}
 </script>
 
-<h1 style="font-size:1.3rem;">設定</h1>
+<h1 class="mb-4 text-2xl font-semibold">設定</h1>
 
 {#if !store.loaded}
-	<p style="color:var(--muted);">読み込み中…</p>
+	<p class="text-muted-foreground">読み込み中…</p>
 {:else}
-	<form onsubmit={save} style="display:flex; flex-direction:column; gap:0.9rem; max-width:20rem;">
-		<label style="display:flex; flex-direction:column; gap:0.25rem;">
-			<span>リードタイム既定値(日)</span>
-			<input bind:value={leadTime} type="number" step="any" min="0" disabled={!canEditSettings} />
-			<small style="color:var(--muted);"
-				>購入推奨日 = 枯渇予想日 − この日数。品目ごとに上書きできます。{#if !canEditSettings}世帯の owner だけが変更できます。{/if}</small
-			>
-		</label>
-		<button
-			type="submit"
-			disabled={!canEditSettings}
-			style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem;
-			       padding:0.5rem; cursor:pointer;"
-		>
-			保存
-		</button>
-		{#if saved}<span style="color:var(--ok);">保存しました</span>{/if}
-	</form>
+	<div class="flex flex-col gap-4">
+		<Card>
+			<CardHeader>
+				<CardTitle>リードタイム</CardTitle>
+			</CardHeader>
+			<CardContent>
+				<form onsubmit={save} class="flex max-w-xs flex-col gap-3">
+					<label class="grid gap-1.5 text-sm font-medium">
+						リードタイム既定値(日)
+						<Input bind:value={leadTime} type="number" step="any" min="0" disabled={!canEditSettings} />
+						<small class="font-normal text-muted-foreground"
+							>購入推奨日 = 枯渇予想日 − この日数。品目ごとに上書きできます。{#if !canEditSettings}世帯の owner だけが変更できます。{/if}</small
+						>
+					</label>
+					<div class="flex items-center gap-3">
+						<Button type="submit" disabled={!canEditSettings}>保存</Button>
+						{#if saved}<span class="text-sm text-green-600">保存しました</span>{/if}
+					</div>
+				</form>
+			</CardContent>
+		</Card>
 
-	<section style="margin-top:1.5rem; max-width:26rem;">
-		<h2 style="font-size:1.05rem;">購入リマインド通知</h2>
-		{#if !store.user}
-			<p style="color:var(--muted); font-size:0.9rem;">
-				通知は会員モードで使えます。
-				<a href={resolve('login')}>ログイン</a>
-				してください。
-			</p>
-		{:else if pushState === 'loading'}
-			<p style="color:var(--muted);">確認中…</p>
-		{:else if pushState === 'unsupported'}
-			<p style="color:var(--muted); font-size:0.9rem;">この端末/ブラウザは通知に対応していません。</p>
-		{:else if pushState === 'unconfigured'}
-			<p style="color:var(--muted); font-size:0.9rem;">
-				サーバーで通知が設定されていません(VAPID 未設定)。
-			</p>
-		{:else}
-			<p style="color:var(--muted); font-size:0.9rem;">
-				購入推奨日に達した品目を、アプリを開いていなくても通知します。
-			</p>
-			<button
-				onclick={togglePush}
-				disabled={pushBusy}
-				style="border:none; border-radius:0.5rem; padding:0.5rem 0.9rem; cursor:pointer; color:#fff;
-				       background:{pushState === 'on' ? 'var(--danger)' : 'var(--accent)'};"
-			>{pushState === 'on' ? '通知をオフにする' : '通知をオンにする'}</button>
+		<Card>
+			<CardHeader>
+				<CardTitle>購入リマインド通知</CardTitle>
+			</CardHeader>
+			<CardContent class="flex flex-col gap-3">
+				{#if !store.user}
+					<p class="text-sm text-muted-foreground">
+						通知は会員モードで使えます。
+						<a href={resolve('login')} class="underline">ログイン</a>
+						してください。
+					</p>
+				{:else if pushState === 'loading'}
+					<p class="text-muted-foreground">確認中…</p>
+				{:else if pushState === 'unsupported'}
+					<p class="text-sm text-muted-foreground">この端末/ブラウザは通知に対応していません。</p>
+				{:else if pushState === 'unconfigured'}
+					<p class="text-sm text-muted-foreground">
+						サーバーで通知が設定されていません(VAPID 未設定)。
+					</p>
+				{:else}
+					<p class="text-sm text-muted-foreground">
+						購入推奨日に達した品目を、アプリを開いていなくても通知します。
+					</p>
+					<div class="flex items-center gap-3">
+						<Button onclick={togglePush} disabled={pushBusy} variant={pushState === 'on' ? 'destructive' : 'default'}
+							>{pushState === 'on' ? '通知をオフにする' : '通知をオンにする'}</Button
+						>
+						<span class="text-sm text-muted-foreground">現在: {pushState === 'on' ? 'オン' : 'オフ'}</span>
+					</div>
 
-			<span
-				style="margin-left:0.5rem; color:var(--muted); font-size:0.85rem;"
-			>現在: {pushState === 'on' ? 'オン' : 'オフ'}</span>
+					<div class="flex flex-col gap-1">
+						<label class="grid max-w-48 gap-1.5 text-sm font-medium">
+							通知する時刻
+							<Input
+								type="time"
+								step="900"
+								value={notifyTime}
+								onchange={changeNotifyTime}
+								class="appearance-none [&::-webkit-date-and-time-value]:text-left"
+							/>
+							<small class="font-normal text-muted-foreground"
+								>15分刻み。この時刻ごろに、買うべき品目があれば通知します。</small
+							>
+						</label>
+						{#if notifyTimeSaved}<span class="text-sm text-green-600">保存しました</span>{/if}
+					</div>
 
-			<div style="margin-top:1rem;">
-				<label style="display:flex; flex-direction:column; gap:0.25rem; max-width:12rem;">
-					<span>通知する時刻</span>
-					<input type="time" step="900" value={notifyTime} onchange={changeNotifyTime} />
-					<small style="color:var(--muted);"
-						>15分刻み。この時刻ごろに、買うべき品目があれば通知します。</small
-					>
-				</label>
-				{#if notifyTimeSaved}<span style="color:var(--ok); font-size:0.85rem;">保存しました</span>{/if}
-			</div>
-
-			{#if notifyHouseholds.length >= 2}
-				<div style="margin-top:1.25rem;">
-					<span>世帯ごとの通知</span>
-					<small style="color:var(--muted); display:block; margin:0.15rem 0 0.4rem;">
-						属している世帯ごとに通知の受け取りを切り替えられます。オフにした世帯の品目は通知に含まれません。
-					</small>
-					<ul style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:0.35rem;">
-						{#each notifyHouseholds as h (h.id)}
-							<li>
-								<label style="display:flex; align-items:center; gap:0.5rem; cursor:pointer;">
-									<input
-										type="checkbox"
-										checked={h.notifyEnabled}
-										onchange={(e) => toggleHouseholdNotify(h.id, e.currentTarget.checked)}
-									/>
-									<span>{h.name}</span>
-								</label>
-							</li>
-						{/each}
-					</ul>
-					{#if householdNotifyError}
-						<p style="color:var(--danger); margin:0.4rem 0 0; font-size:0.85rem;">{householdNotifyError}</p>
+					{#if notifyHouseholds.length >= 2}
+						<div class="flex flex-col gap-2">
+							<span class="text-sm font-medium">世帯ごとの通知</span>
+							<small class="text-muted-foreground">
+								属している世帯ごとに通知の受け取りを切り替えられます。オフにした世帯の品目は通知に含まれません。
+							</small>
+							<ul class="flex flex-col gap-2">
+								{#each notifyHouseholds as h (h.id)}
+									<li class="flex items-center gap-2">
+										<Checkbox
+											id="notify-{h.id}"
+											checked={h.notifyEnabled}
+											onCheckedChange={(checked) => toggleHouseholdNotify(h.id, checked)}
+										/>
+										<Label for="notify-{h.id}" class="font-normal">{h.name}</Label>
+									</li>
+								{/each}
+							</ul>
+							{#if householdNotifyError}
+								<p class="text-sm text-destructive">{householdNotifyError}</p>
+							{/if}
+						</div>
 					{/if}
-				</div>
-			{/if}
-		{/if}
-		{#if pushError}<p style="color:var(--danger); margin:0.5rem 0 0;">{pushError}</p>{/if}
-	</section>
+				{/if}
+				{#if pushError}<p class="text-sm text-destructive">{pushError}</p>{/if}
+			</CardContent>
+		</Card>
+	</div>
 {/if}

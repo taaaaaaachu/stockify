@@ -1,4 +1,5 @@
 import adapter from '@sveltejs/adapter-node';
+import tailwindcss from '@tailwindcss/vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vitest/config';
 
@@ -6,6 +7,7 @@ export default defineConfig({
 	// hooks の CSRF 判定が、SvelteKit と同じく paths.origin を自分のオリジンとして使えるように焼き込む。
 	define: { __PATHS_ORIGIN__: JSON.stringify(process.env.ORIGIN || '') },
 	plugins: [
+		tailwindcss(),
 		sveltekit({
 			compilerOptions: {
 				// プロジェクトを runes モードに固定(ライブラリは除く)。svelte 6 で不要になる想定。

@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { inviteLinkUrl, qrPath } from '#lib/app/inviteLink.js';
+	import { Button } from '#lib/components/ui/button/index.js';
 
 	let { code }: { code: string } = $props();
 
@@ -34,17 +35,14 @@
 			// 共有シートを閉じた場合など。
 		}
 	}
-
-	const button =
-		'border:1px solid var(--border); background:var(--card); color:var(--text); border-radius:0.4rem; padding:0.25rem 0.5rem; cursor:pointer;';
 </script>
 
-<div style="display:flex; flex-direction:column; gap:0.4rem; font-size:0.85rem;">
-	<code style="overflow-wrap:anywhere; user-select:all;">{url}</code>
-	<span style="display:flex; gap:0.4rem; flex-wrap:wrap;">
-		<button type="button" onclick={copy} style={button}>{copied ? 'コピーしました' : 'リンクをコピー'}</button>
-		{#if canShare}<button type="button" onclick={share} style={button}>共有</button>{/if}
-		<button type="button" onclick={() => (showQr = !showQr)} style={button}>{showQr ? 'QRを隠す' : 'QRを表示'}</button>
+<div class="flex flex-col gap-2 text-sm">
+	<code class="rounded-md bg-muted px-2 py-1 font-mono text-xs break-all select-all">{url}</code>
+	<span class="flex flex-wrap gap-2">
+		<Button type="button" variant="outline" size="sm" onclick={copy}>{copied ? 'コピーしました' : 'リンクをコピー'}</Button>
+		{#if canShare}<Button type="button" variant="outline" size="sm" onclick={share}>共有</Button>{/if}
+		<Button type="button" variant="outline" size="sm" onclick={() => (showQr = !showQr)}>{showQr ? 'QRを隠す' : 'QRを表示'}</Button>
 	</span>
 	{#if showQr}
 		<!-- 読み取りやすいよう、テーマに関係なく白地に黒で描く。 -->
@@ -54,7 +52,7 @@
 			height="200"
 			role="img"
 			aria-label="招待リンクのQRコード"
-			style="background:#fff;"
+			class="bg-white"
 		>
 			<path d={qr.d} fill="#000" />
 			{#each qr.finders as f (`${f.x},${f.y}`)}

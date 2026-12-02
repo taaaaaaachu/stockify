@@ -1,4 +1,8 @@
 <script lang="ts">
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Card, CardContent } from '#lib/components/ui/card/index.js';
+	import { NativeSelect, NativeSelectOption } from '#lib/components/ui/native-select/index.js';
 	import { page } from '$app/state';
 	import { reauthenticate, reauthErrorMessage } from '#lib/app/passkey.js';
 	import ReauthPrompt from '#lib/components/ReauthPrompt.svelte';
@@ -33,53 +37,57 @@
 	const action = (name: 'allow' | 'deny') => `${page.url.search}&/${name}`;
 </script>
 
-<div style="max-width:28rem; margin:2rem auto; background:var(--card); border:1px solid var(--border); border-radius:0.6rem; padding:1.2rem;">
-	{#if data.error}
-		<h1 style="font-size:1.2rem; margin:0 0 0.6rem;">接続できません</h1>
-		<p style="color:var(--danger); margin:0;">{data.error}</p>
-	{:else if data.client}
-		<h1 style="font-size:1.2rem; margin:0 0 0.6rem;">エージェント接続の許可</h1>
-		<p style="margin:0 0 0.3rem; font-size:1.3rem;"><b>{data.client.host}</b></p>
-		{#if data.client.kind === 'dcr'}<p style="margin:0 0 0.3rem; font-size:0.8rem; color:var(--muted);">(許可後の戻り先のドメイン。このクライアントは自己登録のため、ドメインで身元を確かめられません)</p>{/if}
-		{#if data.client.name}<p style="margin:0 0 0.6rem; color:var(--muted);">「{data.client.name}」と名乗っています</p>{/if}
-		<p style="font-size:0.9rem; margin:0 0 0.8rem;">
-			このエージェントに、選んだ世帯の在庫(品目・購入・使い切り・残量補正・定期便・商品リンク)の閲覧と変更を許可します。
-			世帯の owner なら、リードタイムの既定値も変更できます。世帯のメンバーや招待、アカウントには触れられません。
-		</p>
-		<p style="font-size:0.85rem; color:var(--warn); margin:0 0 0.8rem;">
-			心当たりのないドメイン({data.client.host})なら許可しないでください。{#if data.client.kind === 'cimd'}許可後の戻り先は {data.client.redirectHost} です。{/if}
-		</p>
+<Card class="mx-auto my-8 max-w-md">
+	<CardContent class="flex flex-col gap-3">
+		{#if data.error}
+			<h1 class="text-lg font-semibold">接続できません</h1>
+			<p class="text-destructive">{data.error}</p>
+		{:else if data.client}
+			<h1 class="text-lg font-semibold">エージェント接続の許可</h1>
+			<div class="flex flex-col gap-1">
+				<p class="text-xl"><b>{data.client.host}</b></p>
+				{#if data.client.kind === 'dcr'}<p class="text-xs text-muted-foreground">(許可後の戻り先のドメイン。このクライアントは自己登録のため、ドメインで身元を確かめられません)</p>{/if}
+				{#if data.client.name}<p class="text-muted-foreground">「{data.client.name}」と名乗っています</p>{/if}
+			</div>
+			<p class="text-sm">
+				このエージェントに、選んだ世帯の在庫(品目・購入・使い切り・残量補正・定期便・商品リンク)の閲覧と変更を許可します。
+				世帯の owner なら、リードタイムの既定値も変更できます。世帯のメンバーや招待、アカウントには触れられません。
+			</p>
+			<p class="text-sm text-amber-700 dark:text-amber-500">
+				心当たりのないドメイン({data.client.host})なら許可しないでください。{#if data.client.kind === 'cimd'}許可後の戻り先は {data.client.redirectHost} です。{/if}
+			</p>
 
-		{#if data.households.length === 0}
-			<p style="color:var(--danger);">所属している世帯がありません。</p>
-		{:else}
-			{#if needsReauth}
-				<ReauthPrompt
-					hasPassword={data.hasPassword}
-					hasPasskey={data.hasPasskey}
-					{busy}
-					message="エージェント接続を作るため、本人確認をしてください。"
-					onconfirm={confirmIdentity}
-				/>
-				{#if reauthError}<p style="color:var(--danger); margin:0 0 0.6rem;">{reauthError}</p>{/if}
+			{#if data.households.length === 0}
+				<p class="text-destructive">所属している世帯がありません。</p>
+			{:else}
+				{#if needsReauth}
+					<ReauthPrompt
+						hasPassword={data.hasPassword}
+						hasPasskey={data.hasPasskey}
+						{busy}
+						message="エージェント接続を作るため、本人確認をしてください。"
+						onconfirm={confirmIdentity}
+					/>
+					{#if reauthError}<p class="text-sm text-destructive">{reauthError}</p>{/if}
+				{/if}
+				<form method="POST" action={action('allow')} class="flex flex-col gap-3">
+					<label class="grid gap-1.5 text-sm font-medium">
+						操作させる世帯
+						<NativeSelect name="householdId" bind:value={householdId} class="w-full">
+							{#each data.households as h (h.id)}<NativeSelectOption value={h.id}>{h.name}</NativeSelectOption>{/each}
+						</NativeSelect>
+					</label>
+					<label class="grid gap-1.5 text-sm font-medium">
+						接続の名前(一覧での表示用)
+						<Input name="name" bind:value={name} maxlength={50} placeholder={data.client.name ?? data.client.host} />
+					</label>
+					<Button type="submit" size="lg" disabled={needsReauth}>許可する</Button>
+				</form>
 			{/if}
-			<form method="POST" action={action('allow')} style="display:flex; flex-direction:column; gap:0.7rem;">
-				<label style="display:flex; flex-direction:column; gap:0.25rem;">
-					<span>操作させる世帯</span>
-					<select name="householdId" bind:value={householdId}>
-						{#each data.households as h (h.id)}<option value={h.id}>{h.name}</option>{/each}
-					</select>
-				</label>
-				<label style="display:flex; flex-direction:column; gap:0.25rem;">
-					<span>接続の名前(一覧での表示用)</span>
-					<input name="name" bind:value={name} maxlength="50" placeholder={data.client.name ?? data.client.host} />
-				</label>
-				<button type="submit" disabled={needsReauth} style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.6rem; cursor:pointer;">許可する</button>
+			<form method="POST" action={action('deny')} class="text-center">
+				<Button type="submit" variant="link" class="text-muted-foreground">許可しない</Button>
 			</form>
+			{#if form?.error}<p class="text-sm text-destructive">{form.error}</p>{/if}
 		{/if}
-		<form method="POST" action={action('deny')} style="margin-top:0.6rem; text-align:center;">
-			<button type="submit" style="border:none; background:none; color:var(--muted); cursor:pointer; text-decoration:underline;">許可しない</button>
-		</form>
-		{#if form?.error}<p style="color:var(--danger); margin:0.6rem 0 0;">{form.error}</p>{/if}
-	{/if}
-</div>
+	</CardContent>
+</Card>
