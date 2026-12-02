@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Card, CardContent } from '#lib/components/ui/card/index.js';
+	import Check from '@lucide/svelte/icons/check';
 	import { resolve } from '$app/paths';
 	import { store } from '#lib/app/store.svelte.js';
 	import { buildDashboard, lowStockList, shoppingList } from '#lib/domain/dashboard.js';
@@ -34,52 +37,46 @@
 	}
 </script>
 
-<h1 style="font-size:1.3rem;">買い物リスト</h1>
-<p style="color:var(--muted); font-size:0.9rem;">
+<h1 class="text-2xl font-semibold">買い物リスト</h1>
+<p class="mt-1 mb-4 text-sm text-muted-foreground">
 	購入推奨日に達した品目と、手動管理で在庫わずかの品目です(定期便で自動補充される品目は除く)。
 </p>
 
 {#if !store.loaded}
-	<p style="color:var(--muted);">読み込み中…</p>
+	<p class="text-muted-foreground">読み込み中…</p>
 {:else if rows.length === 0}
-	<p style="color:var(--muted);">いま買うべき品目はありません。</p>
+	<p class="text-muted-foreground">いま買うべき品目はありません。</p>
 {:else}
-	<ul style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:0.6rem;">
+	<ul class="flex flex-col gap-3">
 		{#each rows as row (row.item.id)}
-			<li
-				style="background:var(--card); border:1px solid var(--border); border-radius:0.6rem;
-				       padding:0.8rem; display:flex; align-items:center; gap:0.6rem;"
-			>
-				<div style="flex:1;">
-					<div style="display:flex; align-items:center; gap:0.5rem;">
-						<a href={resolve('/items/[id]', { id: row.item.id })} style="font-weight:600; color:inherit;"
-							>{row.item.name}</a
-						>
-						<StatusBadge status={row.status} />
-					</div>
-					{#if row.defaultProductLink}
-						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-						<a href={row.defaultProductLink.url} target="_blank" rel="noopener noreferrer" style="display:inline-block; color:var(--accent); font-size:0.85rem; margin-top:0.3rem;">購入先: {productLinkLabel(row.defaultProductLink)}</a>
-					{/if}
-					<div style="font-size:0.85rem; color:var(--muted); margin-top:0.2rem;">
-						{#if row.item.trackingMode === 'manual'}
-							残り {formatQuantity(row.estimate.remainingClamped, row.item.unit)} ・ 最終確認 {formatDate(row.lastEventAt)}
-						{:else}
-							残量 {formatQuantity(row.estimate.remainingClamped, row.item.unit)} ・ 枯渇 {formatDepletion(
-								row.estimate.depletionAt,
-								store.now
-							)}
-						{/if}
-					</div>
-				</div>
-				<button
-					onclick={() => boughtNow(row.item.id)}
-					disabled={busy === row.item.id}
-					style="background:var(--ok); color:#fff; border:none; border-radius:0.5rem;
-					       padding:0.5rem 0.8rem; cursor:pointer; white-space:nowrap;"
-				>
-					買った
-				</button>
+			<li>
+				<Card size="sm">
+					<CardContent class="flex items-center gap-3">
+						<div class="flex min-w-0 flex-1 flex-col gap-1">
+							<div class="flex items-center gap-2">
+								<a href={resolve('/items/[id]', { id: row.item.id })} class="font-semibold hover:underline">{row.item.name}</a>
+								<StatusBadge status={row.status} />
+							</div>
+							{#if row.defaultProductLink}
+								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+								<a href={row.defaultProductLink.url} target="_blank" rel="noopener noreferrer" class="self-start text-sm underline underline-offset-4">購入先: {productLinkLabel(row.defaultProductLink)}</a>
+							{/if}
+							<div class="text-sm text-muted-foreground">
+								{#if row.item.trackingMode === 'manual'}
+									残り {formatQuantity(row.estimate.remainingClamped, row.item.unit)} ・ 最終確認 {formatDate(row.lastEventAt)}
+								{:else}
+									残量 {formatQuantity(row.estimate.remainingClamped, row.item.unit)} ・ 枯渇 {formatDepletion(
+										row.estimate.depletionAt,
+										store.now
+									)}
+								{/if}
+							</div>
+						</div>
+						<Button onclick={() => boughtNow(row.item.id)} disabled={busy === row.item.id}>
+							<Check />買った
+						</Button>
+					</CardContent>
+				</Card>
 			</li>
 		{/each}
 	</ul>
