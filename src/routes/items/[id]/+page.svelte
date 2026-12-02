@@ -1,4 +1,11 @@
 <script lang="ts">
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import { Card, CardContent, CardHeader, CardTitle } from '#lib/components/ui/card/index.js';
+	import { RadioGroup, RadioGroupItem } from '#lib/components/ui/radio-group/index.js';
+	import { Label } from '#lib/components/ui/label/index.js';
+	import X from '@lucide/svelte/icons/x';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
@@ -242,353 +249,293 @@
 		await goto(resolve('/'));
 	}
 
-	const sectionStyle =
-		'background:var(--card); border:1px solid var(--border); border-radius:0.6rem; padding:0.9rem; margin-bottom:1rem;';
-	// flex-basis を持たせて、狭い画面では縦積みに折り返す。min-width:0 で
-	// input の既定幅(size属性由来)がパネル幅を押し広げるのを防ぐ。
-	const inputRow = 'display:flex; flex-direction:column; gap:0.2rem; flex:1 1 7rem; min-width:0;';
+	// 入力欄のラベル。flex-basis を持たせて、狭い画面では縦積みに折り返す。
+	const field = 'grid min-w-0 flex-[1_1_7rem] gap-1 text-sm';
+	// iPhone の Safari は日付欄を独自描画し、幅を無視してはみ出すことがある。
+	const dateInput = 'appearance-none [&::-webkit-date-and-time-value]:text-left';
 </script>
 
-<a href={resolve('/')} style="color:var(--muted); text-decoration:none; font-size:0.9rem;">← 在庫へ戻る</a>
+<a href={resolve('/')} class="text-sm text-muted-foreground hover:text-foreground">← 在庫へ戻る</a>
 
 {#if !store.loaded}
-	<p style="color:var(--muted);">読み込み中…</p>
+	<p class="mt-2 text-muted-foreground">読み込み中…</p>
 {:else if !bundle || !row}
-	<p style="color:var(--muted);">品目が見つかりません。</p>
+	<p class="mt-2 text-muted-foreground">品目が見つかりません。</p>
 {:else}
-	<!-- ヘッダ + 推定サマリ -->
-	<div style={sectionStyle}>
-		<div style="display:flex; align-items:center; gap:0.5rem; margin-bottom:0.5rem;">
-			<h1 style="margin:0; font-size:1.3rem;">{bundle.item.name}</h1>
-			{#if bundle.item.category}
-				<span style="font-size:0.8rem; color:var(--muted);">{bundle.item.category}</span>
-			{/if}
-			<ModeBadge mode={bundle.item.trackingMode} />
-			<span style="margin-left:auto;"><StatusBadge status={row.status} /></span>
-		</div>
-		<RemainingBar fraction={row.remainingFraction} status={row.status} />
-		{#if manual}
-		<!-- 手動モードは推定しない: 実数の残りと最終確認日だけ(ADR 0013)。 -->
-		<div style="display:grid; grid-template-columns:repeat(2,1fr); gap:0.4rem; margin-top:0.7rem; font-size:0.9rem;">
-			<div>残り: <b>{formatQuantity(row.estimate.remainingClamped, bundle.item.unit)}</b></div>
-			<div>最終確認: <b>{formatDate(row.lastEventAt)}</b></div>
-			<div>
-				在庫わずか:
-				<b>{bundle.item.lowStockThreshold === null ? '通知しない' : `${formatQuantity(bundle.item.lowStockThreshold, bundle.item.unit)} 以下`}</b>
-			</div>
-		</div>
-		{:else}
-		<div style="display:grid; grid-template-columns:repeat(2,1fr); gap:0.4rem; margin-top:0.7rem; font-size:0.9rem;">
-			<div>推定残量: <b>{formatQuantity(row.estimate.remainingClamped, bundle.item.unit)}</b></div>
-			<div>
-				消費レート:
-				<b>{row.estimate.ratePerDay === null ? '—' : `${formatNumber(row.estimate.ratePerDay)} ${bundle.item.unit}/日`}</b>
-			</div>
-			<div>枯渇予想: <b>{formatDate(row.estimate.depletionAt)}</b>({formatDepletion(row.estimate.depletionAt, store.now)})</div>
-			<div>
-				購入推奨:
-				<b>
-					{#if row.estimate.recommendedPurchaseAt !== null}
-						{formatDate(row.estimate.recommendedPurchaseAt)}
-					{:else if row.hasActiveSubscription}
-						定期便で自動補充
-					{:else}
-						—
+	<div class="mt-2 flex flex-col gap-4">
+		<!-- ヘッダ + 推定サマリ -->
+		<Card>
+			<CardContent class="flex flex-col gap-3">
+				<div class="flex items-center gap-2">
+					<h1 class="text-xl font-semibold">{bundle.item.name}</h1>
+					{#if bundle.item.category}
+						<span class="text-sm text-muted-foreground">{bundle.item.category}</span>
 					{/if}
-				</b>
-			</div>
-		</div>
-		{/if}
-	</div>
-
-	<!-- 履歴グラフ -->
-	<div style={sectionStyle}>
-		<h2 style="margin:0 0 0.5rem; font-size:1rem;">残量の推移</h2>
-		<HistoryChart points={trajectory} unit={bundle.item.unit} />
-	</div>
-
-	<!-- クイック操作 -->
-	<div style={sectionStyle}>
-		<h2 style="margin:0 0 0.5rem; font-size:1rem;">記録する</h2>
-		{#if manual}
-			<form onsubmit={addUsage} style="display:flex; gap:0.4rem; align-items:center; margin-bottom:0.8rem;">
-				<input
-					bind:value={usageVolume}
-					type="number"
-					step="any"
-					min="0"
-					placeholder="使った量"
-					style="width:7rem;"
-				/>
-				<button
-					type="submit"
-					style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.5rem 0.8rem; cursor:pointer;"
-					>使用を記録</button
-				>
-			</form>
-		{/if}
-		<div style="display:flex; gap:0.5rem; flex-wrap:wrap; margin-bottom:0.8rem;">
-			<button
-				onclick={markRanOut}
-				style="background:var(--danger); color:#fff; border:none; border-radius:0.5rem; padding:0.5rem 0.8rem; cursor:pointer;"
-				>空になった</button
-			>
-			<form onsubmit={addAdjustment} style="display:flex; gap:0.4rem; align-items:center;">
-				<input
-					bind:value={adjRemaining}
-					type="number"
-					step="any"
-					min="0"
-					placeholder="今の残量"
-					style="width:7rem;"
-				/>
-				<button
-					type="submit"
-					style="background:var(--warn); color:#fff; border:none; border-radius:0.5rem; padding:0.5rem 0.8rem; cursor:pointer;"
-					>残量を補正</button
-				>
-			</form>
-		</div>
-
-		<form onsubmit={addPurchase} style="display:flex; gap:0.6rem; flex-wrap:wrap; align-items:end;">
-			<label style={inputRow}><span style="font-size:0.85rem;">内容量</span>
-				<input
-					bind:value={pVolume}
-					type="number"
-					step="any"
-					min="0"
-					placeholder={lastPurchase ? `${lastPurchase.volume}(前回と同じ)` : '300'}
-				/></label
-			>
-			<label style={inputRow}><span style="font-size:0.85rem;">購入日</span>
-				<input bind:value={pDate} type="date" required /></label
-			>
-			<label style={inputRow}><span style="font-size:0.85rem;">価格(任意)</span>
-				<input
-					bind:value={pPrice}
-					type="number"
-					step="any"
-					min="0"
-					placeholder={lastPurchase?.price != null ? `${lastPurchase.price}` : '250'}
-				/></label
-			>
-			<button
-				type="submit"
-				style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.5rem 0.8rem; cursor:pointer;"
-				>購入を追加</button
-			>
-		</form>
-	</div>
-
-	<!-- 定期便 -->
-	<div style={sectionStyle}>
-		<h2 style="margin:0 0 0.5rem; font-size:1rem;">定期便</h2>
-		{#if activeSub}
-			<div style="font-size:0.9rem;">
-				{activeSub.intervalDays}日ごとに {formatQuantity(
-					activeSub.volumePerDelivery * activeSub.quantityPerDelivery,
-					bundle.item.unit
-				)} ・ 次回 {formatDate(activeSub.nextDeliveryAt)}
-				{#if activeSub.paused}<span style="color:var(--muted);">(一時停止中)</span>{/if}
-			</div>
-			<div style="display:flex; gap:0.5rem; margin-top:0.5rem; flex-wrap:wrap;">
-				{#if !activeSub.paused}
-					<button
-						onclick={skipSubscription}
-						style="border:1px solid var(--border); background:var(--card); border-radius:0.5rem; padding:0.4rem 0.7rem; cursor:pointer;"
-						>スキップ</button
-					>
+					<ModeBadge mode={bundle.item.trackingMode} />
+					<span class="ml-auto"><StatusBadge status={row.status} /></span>
+				</div>
+				<RemainingBar fraction={row.remainingFraction} status={row.status} />
+				{#if manual}
+					<!-- 手動モードは推定しない: 実数の残りと最終確認日だけ(ADR 0013)。 -->
+					<div class="grid grid-cols-2 gap-2 text-sm">
+						<div>残り: <b>{formatQuantity(row.estimate.remainingClamped, bundle.item.unit)}</b></div>
+						<div>最終確認: <b>{formatDate(row.lastEventAt)}</b></div>
+						<div>
+							在庫わずか:
+							<b>{bundle.item.lowStockThreshold === null ? '通知しない' : `${formatQuantity(bundle.item.lowStockThreshold, bundle.item.unit)} 以下`}</b>
+						</div>
+					</div>
+				{:else}
+					<div class="grid grid-cols-2 gap-2 text-sm">
+						<div>推定残量: <b>{formatQuantity(row.estimate.remainingClamped, bundle.item.unit)}</b></div>
+						<div>
+							消費レート:
+							<b>{row.estimate.ratePerDay === null ? '—' : `${formatNumber(row.estimate.ratePerDay)} ${bundle.item.unit}/日`}</b>
+						</div>
+						<div>枯渇予想: <b>{formatDate(row.estimate.depletionAt)}</b>({formatDepletion(row.estimate.depletionAt, store.now)})</div>
+						<div>
+							購入推奨:
+							<b>
+								{#if row.estimate.recommendedPurchaseAt !== null}
+									{formatDate(row.estimate.recommendedPurchaseAt)}
+								{:else if row.hasActiveSubscription}
+									定期便で自動補充
+								{:else}
+									—
+								{/if}
+							</b>
+						</div>
+					</div>
 				{/if}
-				<button
-					onclick={startEditNext}
-					style="border:1px solid var(--border); background:var(--card); border-radius:0.5rem; padding:0.4rem 0.7rem; cursor:pointer;"
-					>次回日変更</button
-				>
-				<button
-					onclick={() => store.editSubscription(activeSub.id, { paused: !activeSub.paused })}
-					style="border:1px solid var(--border); background:var(--card); border-radius:0.5rem; padding:0.4rem 0.7rem; cursor:pointer;"
-					>{activeSub.paused ? '再開' : '一時停止'}</button
-				>
-				<button
-					onclick={() => store.removeSubscription(activeSub.id)}
-					style="border:1px solid var(--danger); color:var(--danger); background:var(--card); border-radius:0.5rem; padding:0.4rem 0.7rem; cursor:pointer;"
-					>解約</button
-				>
-			</div>
-			{#if editingNext}
-				<form onsubmit={saveNextDate} style="display:flex; gap:0.4rem; align-items:center; margin-top:0.5rem; flex-wrap:wrap;">
-					<input bind:value={nextDate} type="date" min={todayInput} required />
-					<button
-						type="submit"
-						style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.4rem 0.7rem; cursor:pointer;"
-						>変更</button
+			</CardContent>
+		</Card>
+
+		<!-- 履歴グラフ -->
+		<Card>
+			<CardHeader><CardTitle>残量の推移</CardTitle></CardHeader>
+			<CardContent>
+				<HistoryChart points={trajectory} unit={bundle.item.unit} />
+			</CardContent>
+		</Card>
+
+		<!-- クイック操作 -->
+		<Card>
+			<CardHeader><CardTitle>記録する</CardTitle></CardHeader>
+			<CardContent class="flex flex-col gap-3">
+				{#if manual}
+					<form onsubmit={addUsage} class="flex items-center gap-2">
+						<Input bind:value={usageVolume} type="number" step="any" min="0" placeholder="使った量" class="w-28" />
+						<Button type="submit">使用を記録</Button>
+					</form>
+				{/if}
+				<div class="flex flex-wrap gap-2">
+					<Button variant="destructive" onclick={markRanOut}>空になった</Button>
+					<form onsubmit={addAdjustment} class="flex items-center gap-2">
+						<Input bind:value={adjRemaining} type="number" step="any" min="0" placeholder="今の残量" class="w-28" />
+						<Button type="submit" variant="outline">残量を補正</Button>
+					</form>
+				</div>
+
+				<form onsubmit={addPurchase} class="flex flex-wrap items-end gap-3">
+					<label class={field}
+						>内容量
+						<Input
+							bind:value={pVolume}
+							type="number"
+							step="any"
+							min="0"
+							placeholder={lastPurchase ? `${lastPurchase.volume}(前回と同じ)` : '300'}
+						/></label
 					>
-					<button
-						type="button"
-						onclick={() => (editingNext = false)}
-						style="border:1px solid var(--border); background:var(--card); border-radius:0.5rem; padding:0.4rem 0.7rem; cursor:pointer;"
-						>やめる</button
+					<label class={field}
+						>購入日
+						<Input bind:value={pDate} type="date" required class={dateInput} /></label
 					>
+					<label class={field}
+						>価格(任意)
+						<Input
+							bind:value={pPrice}
+							type="number"
+							step="any"
+							min="0"
+							placeholder={lastPurchase?.price != null ? `${lastPurchase.price}` : '250'}
+						/></label
+					>
+					<Button type="submit">購入を追加</Button>
 				</form>
-			{/if}
-		{:else}
-			<form onsubmit={addSubscription} style="display:flex; gap:0.6rem; flex-wrap:wrap; align-items:end;">
-				<label style={inputRow}><span style="font-size:0.85rem;">間隔(日)</span>
-					<input bind:value={subInterval} type="number" step="any" min="1" required /></label
-				>
-				<label style={inputRow}><span style="font-size:0.85rem;">次回予定日</span>
-					<input bind:value={subNext} type="date" required /></label
-				>
-				<label style={inputRow}><span style="font-size:0.85rem;">1回の内容量</span>
-					<input bind:value={subVolume} type="number" step="any" min="0" placeholder="300" required /></label
-				>
-				<label style={inputRow}><span style="font-size:0.85rem;">個数</span>
-					<input bind:value={subQty} type="number" step="any" min="1" /></label
-				>
-				<button
-					type="submit"
-					style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.5rem 0.8rem; cursor:pointer;"
-					>定期便を登録</button
-				>
-			</form>
-		{/if}
-	</div>
+			</CardContent>
+		</Card>
 
-	<!-- 購入履歴 -->
-	<div style={sectionStyle}>
-		<h2 style="margin:0 0 0.5rem; font-size:1rem;">購入履歴</h2>
-		{#if purchasesDesc.length === 0}
-			<p style="color:var(--muted); font-size:0.9rem;">まだ購入がありません。</p>
-		{:else}
-			<ul style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:0.3rem;">
-				{#each purchasesDesc as p (p.id)}
-					<li style="display:flex; align-items:center; gap:0.5rem; font-size:0.9rem;">
-						<span>{formatDate(p.purchasedAt)}</span>
-						<span>{formatQuantity(p.volume, bundle.item.unit)}</span>
-						{#if p.price !== null}<span style="color:var(--muted);">¥{p.price}</span>{/if}
-						{#if p.source === 'subscription'}
-							<span style="font-size:0.7rem; color:var(--accent);">定期便</span>
+		<!-- 定期便 -->
+		<Card>
+			<CardHeader><CardTitle>定期便</CardTitle></CardHeader>
+			<CardContent class="flex flex-col gap-3">
+				{#if activeSub}
+					<div class="text-sm">
+						{activeSub.intervalDays}日ごとに {formatQuantity(
+							activeSub.volumePerDelivery * activeSub.quantityPerDelivery,
+							bundle.item.unit
+						)} ・ 次回 {formatDate(activeSub.nextDeliveryAt)}
+						{#if activeSub.paused}<span class="text-muted-foreground">(一時停止中)</span>{/if}
+					</div>
+					<div class="flex flex-wrap gap-2">
+						{#if !activeSub.paused}
+							<Button variant="outline" size="sm" onclick={skipSubscription}>スキップ</Button>
 						{/if}
-						<button
-							onclick={() => startEditPurchase(p)}
-							style="margin-left:auto; border:none; background:none; color:var(--accent); cursor:pointer;"
-							aria-label="編集">編集</button
+						<Button variant="outline" size="sm" onclick={startEditNext}>次回日変更</Button>
+						<Button variant="outline" size="sm" onclick={() => store.editSubscription(activeSub.id, { paused: !activeSub.paused })}
+							>{activeSub.paused ? '再開' : '一時停止'}</Button
 						>
-						<button
-							onclick={() => store.removePurchase(p.id)}
-							style="border:none; background:none; color:var(--danger); cursor:pointer;"
-							aria-label="削除">✕</button
-						>
-					</li>
-					{#if editingPurchaseId === p.id}
-						<li style="display:flex; font-size:0.9rem;">
-							<form onsubmit={savePurchaseEdit} style="display:flex; gap:0.4rem; align-items:end; flex-wrap:wrap; width:100%;">
-								<label style={inputRow}><span style="font-size:0.75rem;">購入日</span><input bind:value={ePurchaseDate} type="date" required /></label>
-								<label style={inputRow}><span style="font-size:0.75rem;">内容量</span><input bind:value={ePurchaseVolume} type="number" min="0" step="any" required /></label>
-								<label style={inputRow}><span style="font-size:0.75rem;">価格</span><input bind:value={ePurchasePrice} type="number" min="0" step="any" /></label>
-								<button type="submit" style="background:var(--accent); color:#fff; border:none; border-radius:0.4rem; padding:0.35rem 0.6rem; cursor:pointer;">保存</button>
-								<button type="button" onclick={() => (editingPurchaseId = null)} style="border:1px solid var(--border); background:var(--card); border-radius:0.4rem; padding:0.35rem 0.6rem; cursor:pointer;">やめる</button>
-							</form>
-						</li>
-					{/if}
-				{/each}
-			</ul>
-		{/if}
-		{#if bundle.ranOutEvents.length > 0 || bundle.adjustments.length > 0 || usagesDesc.length > 0}
-			<div style="margin-top:0.6rem; font-size:0.85rem; color:var(--muted);">
-				{#each ranOutsDesc as e (e.id)}
-					<div style="display:flex; gap:0.5rem; align-items:center;">
-						<span>{formatDate(e.at)} 空になった</span>
-						<button onclick={() => store.removeRanOut(e.id)} style="border:none; background:none; color:var(--danger); cursor:pointer;" aria-label="削除">✕</button>
+						<Button variant="destructive" size="sm" onclick={() => store.removeSubscription(activeSub.id)}>解約</Button>
 					</div>
-				{/each}
-				{#each usagesDesc as u (u.id)}
-					<div style="display:flex; gap:0.5rem; align-items:center;">
-						<span>{formatDate(u.at)} 使用 {formatQuantity(u.volume, bundle.item.unit)}</span>
-						<button onclick={() => store.removeUsage(u.id)} style="border:none; background:none; color:var(--danger); cursor:pointer;" aria-label="削除">✕</button>
-					</div>
-				{/each}
-				{#each adjustmentsDesc as a (a.id)}
-					<div style="display:flex; gap:0.5rem; align-items:center;">
-						<span>{formatDate(a.at)} 残量補正 → {formatQuantity(a.remaining, bundle.item.unit)}</span>
-						<button onclick={() => store.removeAdjustment(a.id)} style="border:none; background:none; color:var(--danger); cursor:pointer;" aria-label="削除">✕</button>
-					</div>
-				{/each}
-			</div>
-		{/if}
-	</div>
-
-	<!-- 品目設定 -->
-	<div style={sectionStyle}>
-		<div style="display:flex; align-items:center;">
-			<h2 style="margin:0; font-size:1rem;">品目の設定</h2>
-			{#if !editing}
-				<button onclick={startEdit} style="margin-left:auto; border:1px solid var(--border); background:var(--card); border-radius:0.5rem; padding:0.3rem 0.6rem; cursor:pointer;">編集</button>
-			{/if}
-		</div>
-		{#if editing}
-			<form onsubmit={saveEdit} style="display:flex; flex-direction:column; gap:0.6rem; margin-top:0.6rem;">
-				<div style="display:flex; gap:0.6rem; flex-wrap:wrap;">
-					<label style={inputRow}><span style="font-size:0.85rem;">品目名</span><input bind:value={eName} required /></label>
-					<label style={inputRow}><span style="font-size:0.85rem;">単位</span><input bind:value={eUnit} required /></label>
-				</div>
-				<div style="display:flex; gap:0.6rem; flex-wrap:wrap;">
-					<label style={inputRow}><span style="font-size:0.85rem;">カテゴリ / 保管場所</span><input bind:value={eCategory} list="category-options" /></label>
-					<datalist id="category-options">
-						{#each store.categories as c (c)}
-							<option value={c}></option>
-						{/each}
-					</datalist>
-					<label style={inputRow}><span style="font-size:0.85rem;">リードタイム(日)</span><input bind:value={eLead} type="number" step="any" min="0" placeholder="既定" /></label>
-				</div>
-				<fieldset style="border:1px solid var(--border); border-radius:0.5rem; padding:0.6rem;">
-					<legend style="padding:0 0.3rem; font-size:0.85rem; color:var(--muted);">管理モード</legend>
-					<label style="display:flex; gap:0.4rem; align-items:center;"><input type="radio" bind:group={eMode} value="estimated" style="width:auto;" />推定</label>
-					<label style="display:flex; gap:0.4rem; align-items:center;"><input type="radio" bind:group={eMode} value="manual" style="width:auto;" />手動(使った分を記録して実数で管理)</label>
-				</fieldset>
-				{#if eMode === 'manual'}
-					<div style="display:flex; gap:0.6rem; flex-wrap:wrap;">
-						{#if switchingToManual}
-							<label style={inputRow}><span style="font-size:0.85rem;">今の残量(必須)</span><input bind:value={eCurrent} type="number" step="any" min="0" required placeholder="実際に数えた量" /></label>
-						{/if}
-						<label style={inputRow}><span style="font-size:0.85rem;">在庫わずかの閾値</span><input bind:value={eThreshold} type="number" step="any" min="0" placeholder="空欄なら通知しない" /></label>
-					</div>
-					{#if switchingToManual}
-						<small style="color:var(--muted);">推定残量は引き継がず、入力した残量を基準に「購入 − 使用」で管理します。</small>
+					{#if editingNext}
+						<form onsubmit={saveNextDate} class="flex flex-wrap items-center gap-2">
+							<Input bind:value={nextDate} type="date" min={todayInput} required class="w-44 {dateInput}" />
+							<Button type="submit">変更</Button>
+							<Button type="button" variant="outline" onclick={() => (editingNext = false)}>やめる</Button>
+						</form>
 					{/if}
 				{:else}
-					<label style={inputRow}><span style="font-size:0.85rem;">仮の値: 約何日で使い切る</span><input bind:value={eProv} type="number" step="any" min="0" /></label>
+					<form onsubmit={addSubscription} class="flex flex-wrap items-end gap-3">
+						<label class={field}>間隔(日)<Input bind:value={subInterval} type="number" step="any" min="1" required /></label>
+						<label class={field}>次回予定日<Input bind:value={subNext} type="date" required class={dateInput} /></label>
+						<label class={field}>1回の内容量<Input bind:value={subVolume} type="number" step="any" min="0" placeholder="300" required /></label>
+						<label class={field}>個数<Input bind:value={subQty} type="number" step="any" min="1" /></label>
+						<Button type="submit">定期便を登録</Button>
+					</form>
 				{/if}
-				{#if editError}<p style="color:var(--danger); margin:0;">{editError}</p>{/if}
-				<div style="display:flex; gap:0.5rem;">
-					<button type="submit" style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.5rem 0.9rem; cursor:pointer;">保存</button>
-					<button type="button" onclick={() => (editing = false)} style="border:1px solid var(--border); background:var(--card); border-radius:0.5rem; padding:0.5rem 0.9rem; cursor:pointer;">やめる</button>
-				</div>
-			</form>
-		{:else}
-		<div style="font-size:0.9rem; color:var(--muted); margin-top:0.4rem;">
-				単位 {bundle.item.unit} ・ {manual
-					? '手動管理'
-					: `リードタイム ${bundle.item.leadTimeDays === null
-						? `既定(${store.settings.defaultLeadTimeDays}日)`
-						: `${bundle.item.leadTimeDays}日`}`}
-		</div>
-		<h3 style="font-size:0.95rem; margin:0.8rem 0 0;">商品リンク</h3>
-		<ProductLinksEditor itemId={id} links={bundle.productLinks ?? []} />
-		{/if}
-		<button
-			onclick={removeItem}
-			style="margin-top:0.8rem; border:1px solid var(--danger); color:var(--danger); background:var(--card); border-radius:0.5rem; padding:0.4rem 0.8rem; cursor:pointer;"
-			>この品目を削除</button
-		>
+			</CardContent>
+		</Card>
+
+		<!-- 購入履歴 -->
+		<Card>
+			<CardHeader><CardTitle>購入履歴</CardTitle></CardHeader>
+			<CardContent class="flex flex-col gap-3">
+				{#if purchasesDesc.length === 0}
+					<p class="text-sm text-muted-foreground">まだ購入がありません。</p>
+				{:else}
+					<ul class="flex flex-col divide-y">
+						{#each purchasesDesc as p (p.id)}
+							<li class="flex items-center gap-2 py-1 text-sm">
+								<span>{formatDate(p.purchasedAt)}</span>
+								<span>{formatQuantity(p.volume, bundle.item.unit)}</span>
+								{#if p.price !== null}<span class="text-muted-foreground">¥{p.price}</span>{/if}
+								{#if p.source === 'subscription'}
+									<Badge variant="secondary">定期便</Badge>
+								{/if}
+								<Button variant="ghost" size="sm" class="ml-auto" onclick={() => startEditPurchase(p)} aria-label="編集">編集</Button>
+								<Button variant="ghost" size="icon-sm" class="text-destructive" onclick={() => store.removePurchase(p.id)} aria-label="削除"><X /></Button>
+							</li>
+							{#if editingPurchaseId === p.id}
+								<li class="py-2 text-sm">
+									<form onsubmit={savePurchaseEdit} class="flex w-full flex-wrap items-end gap-2">
+										<label class={field}>購入日<Input bind:value={ePurchaseDate} type="date" required class={dateInput} /></label>
+										<label class={field}>内容量<Input bind:value={ePurchaseVolume} type="number" min="0" step="any" required /></label>
+										<label class={field}>価格<Input bind:value={ePurchasePrice} type="number" min="0" step="any" /></label>
+										<Button type="submit">保存</Button>
+										<Button type="button" variant="outline" onclick={() => (editingPurchaseId = null)}>やめる</Button>
+									</form>
+								</li>
+							{/if}
+						{/each}
+					</ul>
+				{/if}
+				{#if bundle.ranOutEvents.length > 0 || bundle.adjustments.length > 0 || usagesDesc.length > 0}
+					<div class="flex flex-col text-sm text-muted-foreground">
+						{#each ranOutsDesc as e (e.id)}
+							<div class="flex items-center gap-2">
+								<span>{formatDate(e.at)} 空になった</span>
+								<Button variant="ghost" size="icon-xs" class="text-destructive" onclick={() => store.removeRanOut(e.id)} aria-label="削除"><X /></Button>
+							</div>
+						{/each}
+						{#each usagesDesc as u (u.id)}
+							<div class="flex items-center gap-2">
+								<span>{formatDate(u.at)} 使用 {formatQuantity(u.volume, bundle.item.unit)}</span>
+								<Button variant="ghost" size="icon-xs" class="text-destructive" onclick={() => store.removeUsage(u.id)} aria-label="削除"><X /></Button>
+							</div>
+						{/each}
+						{#each adjustmentsDesc as a (a.id)}
+							<div class="flex items-center gap-2">
+								<span>{formatDate(a.at)} 残量補正 → {formatQuantity(a.remaining, bundle.item.unit)}</span>
+								<Button variant="ghost" size="icon-xs" class="text-destructive" onclick={() => store.removeAdjustment(a.id)} aria-label="削除"><X /></Button>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</CardContent>
+		</Card>
+
+		<!-- 品目設定 -->
+		<Card>
+			<CardHeader class="flex items-center">
+				<CardTitle>品目の設定</CardTitle>
+				{#if !editing}
+					<Button variant="outline" size="sm" class="ml-auto" onclick={startEdit}>編集</Button>
+				{/if}
+			</CardHeader>
+			<CardContent class="flex flex-col gap-3">
+				{#if editing}
+					<form onsubmit={saveEdit} class="flex flex-col gap-3">
+						<div class="flex flex-wrap gap-3">
+							<label class={field}>品目名<Input bind:value={eName} required /></label>
+							<label class={field}>単位<Input bind:value={eUnit} required /></label>
+						</div>
+						<div class="flex flex-wrap gap-3">
+							<label class={field}>カテゴリ / 保管場所<Input bind:value={eCategory} list="category-options" /></label>
+							<datalist id="category-options">
+								{#each store.categories as c (c)}
+									<option value={c}></option>
+								{/each}
+							</datalist>
+							<label class={field}>リードタイム(日)<Input bind:value={eLead} type="number" step="any" min="0" placeholder="既定" /></label>
+						</div>
+						<fieldset class="rounded-lg border p-3">
+							<legend class="px-1 text-sm text-muted-foreground">管理モード</legend>
+							<RadioGroup bind:value={eMode}>
+								<div class="flex items-center gap-2">
+									<RadioGroupItem value="estimated" id="emode-estimated" />
+									<Label for="emode-estimated" class="font-normal">推定</Label>
+								</div>
+								<div class="flex items-center gap-2">
+									<RadioGroupItem value="manual" id="emode-manual" />
+									<Label for="emode-manual" class="font-normal">手動(使った分を記録して実数で管理)</Label>
+								</div>
+							</RadioGroup>
+						</fieldset>
+						{#if eMode === 'manual'}
+							<div class="flex flex-wrap gap-3">
+								{#if switchingToManual}
+									<label class={field}>今の残量(必須)<Input bind:value={eCurrent} type="number" step="any" min="0" required placeholder="実際に数えた量" /></label>
+								{/if}
+								<label class={field}>在庫わずかの閾値<Input bind:value={eThreshold} type="number" step="any" min="0" placeholder="空欄なら通知しない" /></label>
+							</div>
+							{#if switchingToManual}
+								<small class="text-muted-foreground">推定残量は引き継がず、入力した残量を基準に「購入 − 使用」で管理します。</small>
+							{/if}
+						{:else}
+							<label class={field}>仮の値: 約何日で使い切る<Input bind:value={eProv} type="number" step="any" min="0" /></label>
+						{/if}
+						{#if editError}<p class="text-sm text-destructive">{editError}</p>{/if}
+						<div class="flex gap-2">
+							<Button type="submit">保存</Button>
+							<Button type="button" variant="outline" onclick={() => (editing = false)}>やめる</Button>
+						</div>
+					</form>
+				{:else}
+					<div class="text-sm text-muted-foreground">
+						単位 {bundle.item.unit} ・ {manual
+							? '手動管理'
+							: `リードタイム ${bundle.item.leadTimeDays === null
+								? `既定(${store.settings.defaultLeadTimeDays}日)`
+								: `${bundle.item.leadTimeDays}日`}`}
+					</div>
+					<div>
+						<h3 class="text-sm font-medium">商品リンク</h3>
+						<ProductLinksEditor itemId={id} links={bundle.productLinks ?? []} />
+					</div>
+				{/if}
+				<Button variant="destructive" class="self-start" onclick={removeItem}>この品目を削除</Button>
+			</CardContent>
+		</Card>
 	</div>
 {/if}
-
-<style>
-	/* input の既定幅(size属性由来の約20文字ぶん)がフレックス項目を押し広げて
-	   パネルからはみ出すのを防ぐ。幅指定を inline style で持つ input は従来どおり。 */
-	input {
-		width: 100%;
-		min-width: 0;
-	}
-</style>
