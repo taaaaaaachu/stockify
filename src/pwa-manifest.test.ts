@@ -10,6 +10,7 @@ interface ManifestIcon {
 
 interface WebAppManifest {
 	icons: ManifestIcon[];
+	theme_color: string;
 }
 
 const serviceWorkerSource = readFileSync(new URL('./service-worker/index.ts', import.meta.url), 'utf8');
@@ -46,6 +47,12 @@ describe('PWA manifest', () => {
 	it('HTMLにアプリ名とmanifest linkを含める', () => {
 		expect(appTemplate).toContain('<title>Stockify</title>');
 		expect(appTemplate).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
+	});
+
+	it('テーマカラーを manifest・HTML・オフライン画面でそろえる', () => {
+		const meta = `<meta name="theme-color" content="${manifest.theme_color}" />`;
+		expect(appTemplate).toContain(meta);
+		expect(offlinePage).toContain(meta);
 	});
 
 	it('ビルドversion付きURLでService Workerを登録する', () => {
