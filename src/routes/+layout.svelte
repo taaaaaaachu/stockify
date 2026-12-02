@@ -7,6 +7,9 @@
 	import { resolve } from '$app/paths';
 	import { store } from '#lib/app/store.svelte.js';
 	import PasswordChangeForm from '#lib/components/PasswordChangeForm.svelte';
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Alert, AlertDescription, AlertTitle } from '#lib/components/ui/alert/index.js';
+	import { NativeSelect, NativeSelectOption } from '#lib/components/ui/native-select/index.js';
 
 	let { data, children } = $props();
 
@@ -68,96 +71,76 @@
 </script>
 
 {#if !data.user?.mustChangePassword}
-	<header
-	style="border-bottom:1px solid var(--border); background:var(--card);
-	       position:sticky; top:0; z-index:10;"
-	>
-		<div
-			style="max-width:48rem; margin:0 auto; padding:0.75rem 1rem;
-		       display:flex; align-items:center; gap:1rem; flex-wrap:wrap;"
-		>
-		<a href={resolve('/')} style="font-weight:700; color:var(--accent); text-decoration:none;">Stockify</a>
-		<nav style="display:flex; gap:0.75rem; font-size:0.9rem;">
+	<header class="sticky top-0 z-10 border-b bg-background/95 backdrop-blur">
+		<div class="mx-auto flex max-w-3xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+			<a href={resolve('/')} class="font-semibold">Stockify</a>
+			<nav class="flex gap-3 text-sm">
 				{#each nav as n (n.href)}
 					<a
 						href={resolve(n.href)}
-					style="text-decoration:none; color:{page.url.pathname === n.href
-						? 'var(--accent)'
-						: 'var(--muted)'};"
-				>
-					{n.label}
-				</a>
+						class={page.url.pathname === n.href
+							? 'font-medium text-foreground'
+							: 'text-muted-foreground hover:text-foreground'}
+					>
+						{n.label}
+					</a>
 				{/each}
 			</nav>
 
-		<div style="margin-left:auto; display:flex; align-items:center; gap:0.6rem; font-size:0.85rem;">
+			<div class="ml-auto flex items-center gap-2 text-sm">
 				{#if data.user}
 					{#if data.households.length > 0}
-						<select
-							onchange={switchHousehold}
-							value={data.activeHousehold?.id}
-							style="padding:0.2rem 0.4rem; border:1px solid var(--border); border-radius:0.4rem;"
-						>
+						<NativeSelect size="sm" onchange={switchHousehold} value={data.activeHousehold?.id} aria-label="世帯">
 							{#each data.households as h (h.id)}
-								<option value={h.id}>{h.name}</option>
+								<NativeSelectOption value={h.id}>{h.name}</NativeSelectOption>
 							{/each}
-						</select>
+						</NativeSelect>
 					{/if}
 
-					<a
-						href={resolve('account')}
-						style="color:var(--muted); text-decoration:none;"
-					>{data.user.username}</a>
+					<a href={resolve('account')} class="text-muted-foreground hover:text-foreground">{data.user.username}</a>
 
-					<form
-						method="POST"
-						action="/logout"
-						onsubmit={confirmLogout}
-					>
-						<button
-							type="submit"
-							style="border:none; background:none; color:var(--muted); cursor:pointer; font-size:0.85rem;"
-						>ログアウト</button
-					>
+					<form method="POST" action="/logout" onsubmit={confirmLogout}>
+						<Button type="submit" variant="ghost" size="sm" class="text-muted-foreground">ログアウト</Button>
 					</form>
 				{:else}
-					<a
-						href={resolve('login')}
-						style="color:var(--accent); text-decoration:none;"
-					>ログイン</a>
-
-					<span style="color:var(--muted);">(ゲスト)</span>
+					<Button href={resolve('login')} size="sm">ログイン</Button>
+					<span class="text-muted-foreground">(ゲスト)</span>
 				{/if}
 			</div>
 		</div>
 	</header>
 {/if}
 
-<main style="max-width:48rem; margin:0 auto; padding:1rem;">
+<main class="mx-auto max-w-3xl p-4">
 	{#if store.syncState !== 'synced' || store.pending > 0}
-		<p role="status" style="margin:0 0 1rem; padding:0.5rem 0.75rem; border-radius:0.5rem; border:1px solid var(--warn); color:var(--warn); background:var(--card); font-size:0.85rem;">
-			{#if store.syncState === 'auth'}
-				ログインの有効期限が切れたため同期できません。
-				<a href={resolve('login')}>ログインし直してください</a>
-				。
-			{:else if store.syncState === 'offline'}
-				オフラインです。この端末に保存したデータを表示しています。
-			{/if}
-			{#if store.pending > 0}
-				未送信の変更が {store.pending} 件あります(通信できるようになると自動で送信します)。
-			{/if}
-		</p>
+		<Alert role="status" class="mb-4 border-amber-600/50 text-amber-700 dark:text-amber-500">
+			<AlertDescription class="text-inherit">
+				<p>
+					{#if store.syncState === 'auth'}
+						ログインの有効期限が切れたため同期できません。
+						<a href={resolve('login')} class="underline">ログインし直してください</a>。
+					{:else if store.syncState === 'offline'}
+						オフラインです。この端末に保存したデータを表示しています。
+					{/if}
+					{#if store.pending > 0}
+						未送信の変更が {store.pending} 件あります(通信できるようになると自動で送信します)。
+					{/if}
+				</p>
+			</AlertDescription>
+		</Alert>
 	{/if}
 	{#if store.rejected.length > 0}
-		<div role="alert" style="margin:0 0 1rem; padding:0.5rem 0.75rem; border-radius:0.5rem; border:1px solid var(--warn); color:var(--warn); background:var(--card); font-size:0.85rem;">
-			<p style="margin:0;">次の変更はサーバーに反映できなかったため取り消しました。</p>
-			<ul style="margin:0.25rem 0; padding-left:1.25rem;">
-				{#each store.rejected as message, i (i)}
-					<li>{message}</li>
-				{/each}
-			</ul>
-			<button type="button" onclick={() => store.dismissRejected()}>閉じる</button>
-		</div>
+		<Alert role="alert" class="mb-4 border-amber-600/50 text-amber-700 dark:text-amber-500">
+			<AlertTitle>次の変更はサーバーに反映できなかったため取り消しました。</AlertTitle>
+			<AlertDescription class="text-inherit">
+				<ul class="list-disc pl-5">
+					{#each store.rejected as message, i (i)}
+						<li>{message}</li>
+					{/each}
+				</ul>
+				<Button type="button" variant="outline" size="sm" class="mt-1" onclick={() => store.dismissRejected()}>閉じる</Button>
+			</AlertDescription>
+		</Alert>
 	{/if}
 	<!-- リセットリンクは同じブラウザで別の人が開くことがあるので、強制変更中でも見せる(ADR 0011)。 -->
 	{#if data.user?.mustChangePassword && !page.url.pathname.startsWith('/reset/')}

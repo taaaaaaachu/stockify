@@ -1,4 +1,8 @@
 <script lang="ts">
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '#lib/components/ui/card/index.js';
+	import { NativeSelect, NativeSelectOption } from '#lib/components/ui/native-select/index.js';
 	import { refreshAll } from '$app/navigation';
 	import { formatDate } from '#lib/format.js';
 	import { ApiError, REAUTH_REQUIRED, api, reauthenticate, reauthErrorMessage } from '#lib/app/passkey.js';
@@ -78,66 +82,62 @@
 		}
 	}
 
-	const section =
-		'background:var(--card); border:1px solid var(--border); border-radius:0.6rem; padding:0.9rem; margin-bottom:1rem;';
 </script>
 
-<div style={section}>
-	<h2 style="margin:0 0 0.5rem; font-size:1rem;">エージェント接続</h2>
-	<p style="font-size:0.85rem; color:var(--muted); margin:0 0 0.6rem;">
-		AI エージェントに、選んだ世帯の在庫を操作させます。MCP の URL は <code>{mcpUrl}</code> です。OAuth に対応したエージェントはこの URL だけで繋がります。対応していないエージェントには、ここでトークンを発行して渡してください。90日使われない接続は自動で消えます。
-	</p>
+<Card class="mb-4">
+	<CardHeader>
+		<CardTitle>エージェント接続</CardTitle>
+		<CardDescription>
+			AI エージェントに、選んだ世帯の在庫を操作させます。MCP の URL は <code class="rounded bg-muted px-1 font-mono text-xs break-all">{mcpUrl}</code> です。OAuth に対応したエージェントはこの URL だけで繋がります。対応していないエージェントには、ここでトークンを発行して渡してください。90日使われない接続は自動で消えます。
+		</CardDescription>
+	</CardHeader>
+	<CardContent class="flex flex-col gap-3">
+		{#if connections.length > 0}
+			<ul class="flex flex-col divide-y">
+				{#each connections as c (c.id)}
+					<li class="flex flex-wrap items-center gap-2 py-2">
+						<span class="flex flex-col">
+							<span>{c.name} <span class="text-sm text-muted-foreground">→ {c.householdName}</span></span>
+							<span class="text-xs text-muted-foreground">{c.origin} ・ 作成 {formatDate(c.createdAt)} ・ 最終使用 {formatDate(c.lastUsedAt)}</span>
+						</span>
+						<Button type="button" variant="destructive" size="sm" onclick={() => revoke(c)} class="ml-auto">取り消す</Button>
+					</li>
+				{/each}
+			</ul>
+		{:else}
+			<p class="text-sm text-muted-foreground">まだありません。</p>
+		{/if}
 
-	{#if connections.length > 0}
-		<ul style="list-style:none; padding:0; margin:0 0 0.7rem; display:flex; flex-direction:column; gap:0.4rem;">
-			{#each connections as c (c.id)}
-				<li style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
-					<span style="display:flex; flex-direction:column;">
-						<span>{c.name} <span style="color:var(--muted); font-size:0.85rem;">→ {c.householdName}</span></span>
-						<span style="font-size:0.75rem; color:var(--muted);">{c.origin} ・ 作成 {formatDate(c.createdAt)} ・ 最終使用 {formatDate(c.lastUsedAt)}</span>
-					</span>
-					<button
-						type="button"
-						onclick={() => revoke(c)}
-						style="margin-left:auto; border:1px solid var(--danger); background:var(--card); color:var(--danger); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;"
-						>取り消す</button
-					>
-				</li>
-			{/each}
-		</ul>
-	{:else}
-		<p style="font-size:0.85rem; color:var(--muted);">まだありません。</p>
-	{/if}
+		{#if issued}
+			<div class="flex flex-col gap-2 rounded-lg border border-green-600/50 p-3">
+				<b class="text-sm">「{issued.name}」のトークン</b>
+				<span class="text-sm text-muted-foreground">この画面を離れると二度と表示できません。エージェントの設定で <code class="font-mono">Authorization: Bearer &lt;トークン&gt;</code> として使います。</span>
+				<Input readonly value={issued.token} onfocus={(e) => e.currentTarget.select()} class="font-mono" />
+				<Button type="button" variant="link" onclick={() => (issued = null)} class="h-auto self-start p-0 text-muted-foreground">閉じる</Button>
+			</div>
+		{/if}
 
-	{#if issued}
-		<div style="border:1px solid var(--ok); border-radius:0.5rem; padding:0.7rem; margin-bottom:0.7rem; display:flex; flex-direction:column; gap:0.4rem;">
-			<b style="font-size:0.9rem;">「{issued.name}」のトークン</b>
-			<span style="font-size:0.85rem; color:var(--muted);">この画面を離れると二度と表示できません。エージェントの設定で <code>Authorization: Bearer &lt;トークン&gt;</code> として使います。</span>
-			<input readonly value={issued.token} onfocus={(e) => e.currentTarget.select()} style="font-family:monospace; width:100%; box-sizing:border-box;" />
-			<button type="button" onclick={() => (issued = null)} style="align-self:flex-start; border:none; background:none; color:var(--muted); text-decoration:underline; padding:0; cursor:pointer;">閉じる</button>
-		</div>
-	{/if}
+		{#if needsReauth}
+			<ReauthPrompt
+				hasPassword={credentials.hasPassword}
+				hasPasskey={credentials.passkeys.length > 0}
+				{busy}
+				message="エージェント接続を作るため、本人確認をしてください。"
+				onconfirm={confirmIdentity}
+				oncancel={() => (needsReauth = false)}
+			/>
+		{/if}
 
-	{#if needsReauth}
-		<ReauthPrompt
-			hasPassword={credentials.hasPassword}
-			hasPasskey={credentials.passkeys.length > 0}
-			{busy}
-			message="エージェント接続を作るため、本人確認をしてください。"
-			onconfirm={confirmIdentity}
-			oncancel={() => (needsReauth = false)}
-		/>
-	{/if}
+		{#if households.length > 0}
+			<form onsubmit={(e) => (e.preventDefault(), issue())} class="flex flex-wrap gap-2">
+				<Input bind:value={name} placeholder="名前(例: muse)" maxlength={50} required class="min-w-32 flex-1" />
+				<NativeSelect bind:value={householdId} aria-label="世帯">
+					{#each households as h (h.id)}<NativeSelectOption value={h.id}>{h.name}</NativeSelectOption>{/each}
+				</NativeSelect>
+				<Button type="submit" disabled={busy}>トークンを発行</Button>
+			</form>
+		{/if}
 
-	{#if households.length > 0}
-		<form onsubmit={(e) => (e.preventDefault(), issue())} style="display:flex; flex-wrap:wrap; gap:0.5rem;">
-			<input bind:value={name} placeholder="名前(例: muse)" maxlength="50" required style="flex:1; min-width:8rem;" />
-			<select bind:value={householdId} aria-label="世帯">
-				{#each households as h (h.id)}<option value={h.id}>{h.name}</option>{/each}
-			</select>
-			<button type="submit" disabled={busy} style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.4rem 0.8rem; cursor:pointer;">トークンを発行</button>
-		</form>
-	{/if}
-
-	{#if errorMessage}<p style="color:var(--danger); margin:0.6rem 0 0;">{errorMessage}</p>{/if}
-</div>
+		{#if errorMessage}<p class="text-sm text-destructive">{errorMessage}</p>{/if}
+	</CardContent>
+</Card>

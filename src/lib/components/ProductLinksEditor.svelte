@@ -1,4 +1,9 @@
 <script lang="ts">
+	import { Button } from '#lib/components/ui/button/index.js';
+	import { Input } from '#lib/components/ui/input/index.js';
+	import { Badge } from '#lib/components/ui/badge/index.js';
+	import ArrowUp from '@lucide/svelte/icons/arrow-up';
+	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import { productLinkLabel, normalizeProductLinkInput } from '#lib/productLinks.js';
 	import type { ProductLink } from '#lib/types.js';
 	import { store } from '#lib/app/store.svelte.js';
@@ -64,28 +69,28 @@
 	}
 </script>
 
-<div style="display:flex; flex-direction:column; gap:0.6rem; margin-top:0.6rem;">
+<div class="mt-3 flex flex-col gap-3">
 	{#if links.length > 0}
-		<ol style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:0.4rem;">
+		<ol class="flex flex-col gap-2">
 			{#each links as link, index (link.id)}
-				<li style="border:1px solid var(--border); border-radius:0.4rem; padding:0.5rem;">
+				<li class="rounded-lg border p-2">
 					{#if editingId === link.id}
-						<form onsubmit={saveEdit} style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:end;">
-							<label style="flex:1; min-width:8rem;"><span style="font-size:0.75rem;">表示名</span><input bind:value={editLabel} maxlength="100" /></label>
-							<label style="flex:2; min-width:12rem;"><span style="font-size:0.75rem;">URL</span><input bind:value={editUrl} maxlength="2048" type="url" required /></label>
-							<button type="submit" style="background:var(--accent); color:#fff; border:none; border-radius:0.4rem; padding:0.35rem 0.6rem; cursor:pointer;">保存</button>
-							<button type="button" onclick={() => (editingId = null)} style="border:1px solid var(--border); background:var(--card); border-radius:0.4rem; padding:0.35rem 0.6rem; cursor:pointer;">やめる</button>
+						<form onsubmit={saveEdit} class="flex flex-wrap items-end gap-2">
+							<label class="grid min-w-32 flex-1 gap-1 text-xs">表示名<Input bind:value={editLabel} maxlength={100} /></label>
+							<label class="grid min-w-48 flex-[2] gap-1 text-xs">URL<Input bind:value={editUrl} maxlength={2048} type="url" required /></label>
+							<Button type="submit">保存</Button>
+							<Button type="button" variant="outline" onclick={() => (editingId = null)}>やめる</Button>
 						</form>
 					{:else}
-						<div style="display:flex; gap:0.4rem; align-items:center; flex-wrap:wrap;">
+						<div class="flex flex-wrap items-center gap-2">
 							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
-							<a href={link.url} target="_blank" rel="noopener noreferrer" style="color:var(--accent);">{productLinkLabel(link)}</a>
-							<span style="font-size:0.75rem; color:var(--muted);">{index === 0 ? '既定' : ''}</span>
-							<span style="margin-left:auto; display:flex; gap:0.25rem;">
-								<button type="button" onclick={() => store.moveProductLink(link.id, 'up')} disabled={index === 0} aria-label="上へ" style="border:1px solid var(--border); background:var(--card); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">↑</button>
-								<button type="button" onclick={() => store.moveProductLink(link.id, 'down')} disabled={index === links.length - 1} aria-label="下へ" style="border:1px solid var(--border); background:var(--card); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">↓</button>
-								<button type="button" onclick={() => startEdit(link)} style="border:1px solid var(--border); background:var(--card); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">編集</button>
-								<button type="button" onclick={() => remove(link.id)} style="border:1px solid var(--danger); background:var(--card); color:var(--danger); border-radius:0.4rem; padding:0.3rem 0.6rem; cursor:pointer;">削除</button>
+							<a href={link.url} target="_blank" rel="noopener noreferrer" class="text-sm font-medium underline underline-offset-4">{productLinkLabel(link)}</a>
+							{#if index === 0}<Badge variant="secondary">既定</Badge>{/if}
+							<span class="ml-auto flex gap-1">
+								<Button type="button" variant="outline" size="icon-sm" onclick={() => store.moveProductLink(link.id, 'up')} disabled={index === 0} aria-label="上へ"><ArrowUp /></Button>
+								<Button type="button" variant="outline" size="icon-sm" onclick={() => store.moveProductLink(link.id, 'down')} disabled={index === links.length - 1} aria-label="下へ"><ArrowDown /></Button>
+								<Button type="button" variant="outline" size="sm" onclick={() => startEdit(link)}>編集</Button>
+								<Button type="button" variant="destructive" size="sm" onclick={() => remove(link.id)}>削除</Button>
 							</span>
 						</div>
 					{/if}
@@ -93,17 +98,13 @@
 			{/each}
 		</ol>
 	{:else}
-		<p style="color:var(--muted); font-size:0.85rem; margin:0;">商品リンクはまだありません。</p>
+		<p class="text-sm text-muted-foreground">商品リンクはまだありません。</p>
 	{/if}
 
-	<form onsubmit={add} style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:end;">
-		<label style="flex:1; min-width:8rem;"><span style="font-size:0.75rem;">表示名(任意)</span><input bind:value={label} maxlength="100" placeholder="Amazon" /></label>
-		<label style="flex:2; min-width:12rem;"><span style="font-size:0.75rem;">URL</span><input bind:value={url} maxlength="2048" type="url" placeholder="https://..." required /></label>
-		<button
-			type="submit"
-			style="background:var(--accent); color:#fff; border:none; border-radius:0.5rem; padding:0.5rem 0.8rem; cursor:pointer;"
-			>追加</button
-		>
+	<form onsubmit={add} class="flex flex-wrap items-end gap-2">
+		<label class="grid min-w-32 flex-1 gap-1 text-xs">表示名(任意)<Input bind:value={label} maxlength={100} placeholder="Amazon" /></label>
+		<label class="grid min-w-48 flex-[2] gap-1 text-xs">URL<Input bind:value={url} maxlength={2048} type="url" placeholder="https://..." required /></label>
+		<Button type="submit">追加</Button>
 	</form>
-	{#if error}<p style="color:var(--danger); font-size:0.85rem; margin:0;">{error}</p>{/if}
+	{#if error}<p class="text-sm text-destructive">{error}</p>{/if}
 </div>
