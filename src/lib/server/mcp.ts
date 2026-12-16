@@ -111,7 +111,7 @@ export function createMcpServer(db: Db, ctx: AgentContext, clock: () => number =
 		'list_items',
 		{
 			title: '在庫一覧',
-			description: '全品目の推定残量・枯渇予想日・購入推奨日を、枯渇が近い順に返す。世帯のリードタイム既定値も返す。',
+			description: '全品目の推定残量・枯渇予想日・購入推奨日を、購入推奨日が早い順(推奨日の無い品目は後ろ)に返す。世帯のリードタイム既定値も返す。',
 			annotations: READ
 		},
 		async () => {

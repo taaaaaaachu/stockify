@@ -158,7 +158,7 @@ describe('activeSubscriptionSchedules', () => {
 });
 
 describe('buildDashboard: 並び順', () => {
-	it('枯渇が近い順に並び、推定不能は末尾', () => {
+	it('リードタイムが同じなら枯渇が近い順に並び、推定不能は末尾', () => {
 		const soon = bundle({
 			item: item({ id: 'soon', name: 'soon', provisionalDaysToDeplete: 10 }),
 			purchases: [{ ...purchase(0, 100, 'soon'), id: 'ps' }] // 10ml/day、枯渇10日目
@@ -174,6 +174,48 @@ describe('buildDashboard: 並び順', () => {
 
 		const rows = buildDashboard([later, unknown, soon], settings, day(0));
 		expect(rows.map((r) => r.item.id)).toEqual(['soon', 'later', 'unknown']);
+	});
+
+	it('枯渇が遅くても、リードタイムが長く推奨日が早い品目を上にする', () => {
+		// slow: 10日目に枯渇・リードタイム 1 日。long: 14日目に枯渇・リードタイム 14 日(推奨日はもう過ぎた)。
+		const slow = bundle({
+			item: item({ id: 'slow', name: 'slow', provisionalDaysToDeplete: 10, leadTimeDays: 1 }),
+			purchases: [{ ...purchase(0, 100, 'slow'), id: 'ps' }]
+		});
+		const long = bundle({
+			item: item({ id: 'long', name: 'long', provisionalDaysToDeplete: 14, leadTimeDays: 14 }),
+			purchases: [{ ...purchase(0, 140, 'long'), id: 'pl' }]
+		});
+		const rows = buildDashboard([slow, long], settings, day(0));
+		expect(rows.map((r) => r.item.id)).toEqual(['long', 'slow']);
+	});
+
+	it('定期便で足りる品目(推奨日なし)は、推奨日のある品目の後、推定不能の前', () => {
+		const covered = bundle({
+			item: item({ id: 'covered', name: 'covered', provisionalDaysToDeplete: 10 }),
+			purchases: [{ ...purchase(0, 100, 'covered'), id: 'pc' }],
+			subscriptions: [
+				{
+					id: 'sc',
+					itemId: 'covered',
+					intervalDays: 10,
+					nextDeliveryAt: day(5),
+					volumePerDelivery: 200,
+					quantityPerDelivery: 1,
+					paused: false
+				}
+			]
+		});
+		const far = bundle({
+			item: item({ id: 'far', name: 'far', provisionalDaysToDeplete: 300 }),
+			purchases: [{ ...purchase(0, 300, 'far'), id: 'pf' }]
+		});
+		const unknown = bundle({
+			item: item({ id: 'unknown', name: 'unknown' }),
+			purchases: [{ ...purchase(0, 100, 'unknown'), id: 'pu' }]
+		});
+		const rows = buildDashboard([unknown, covered, far], settings, day(0));
+		expect(rows.map((r) => r.item.id)).toEqual(['far', 'covered', 'unknown']);
 	});
 });
 

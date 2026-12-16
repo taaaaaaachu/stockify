@@ -128,10 +128,19 @@ export function buildRow(bundle: ItemBundle, settings: AppSettings, now: number)
 	};
 }
 
+/** 並び順の段: 0 = 購入推奨日あり、1 = 推奨なしだが枯渇予想あり(定期便で足りる)、2 = 推定不能。 */
+function urgency(row: DashboardRow): { tier: number; at: number } {
+	const { recommendedPurchaseAt, depletionAt } = row.estimate;
+	if (recommendedPurchaseAt !== null) return { tier: 0, at: recommendedPurchaseAt };
+	if (depletionAt !== null) return { tier: 1, at: depletionAt };
+	return { tier: 2, at: 0 };
+}
+
 /**
- * 全品目のダッシュボード行を組み立て、緊急な順(枯渇が近い順)に並べる。
- *  - 枯渇予想日が早いものほど上。
- *  - 推定不能(枯渇予想日なし)の品目は末尾へ。
+ * 全品目のダッシュボード行を組み立て、緊急な順に並べる(ADR 0001 改訂)。
+ *  - 購入推奨日が早いものほど上(リードタイムが品目ごとに違っても、買うべき順になる)。
+ *  - 推奨日の無い品目は後ろ。そのうち枯渇予想のある品目(定期便で足りる)は枯渇予想日の順、
+ *    推定不能の品目は末尾。
  *  - 同着は品目名で安定的に並べる。
  */
 export function buildDashboard(
@@ -141,13 +150,9 @@ export function buildDashboard(
 ): DashboardRow[] {
 	const rows = bundles.map((b) => buildRow(b, settings, now));
 	return rows.sort((a, b) => {
-		const aKey = a.estimate.depletionAt;
-		const bKey = b.estimate.depletionAt;
-		if (aKey === null && bKey === null) return a.item.name.localeCompare(b.item.name, 'ja');
-		if (aKey === null) return 1;
-		if (bKey === null) return -1;
-		if (aKey === bKey) return a.item.name.localeCompare(b.item.name, 'ja');
-		return aKey - bKey;
+		const ua = urgency(a);
+		const ub = urgency(b);
+		return ua.tier - ub.tier || ua.at - ub.at || a.item.name.localeCompare(b.item.name, 'ja');
 	});
 }
 
