@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
 	consumptionRatePerDay,
 	estimate,
-	lengthTrust,
+	effectiveRanOutAt,
+	mergeClose,
+	walkRemaining,
 	weightedRatePerDay,
 	MS_PER_DAY,
 	type EstimateInput,
@@ -83,21 +85,35 @@ describe('consumptionRatePerDay', () => {
 		expect(consumptionRatePerDay(input)).toBeCloseTo(10, 10);
 	});
 
-	it('仮の値より購入履歴(長期平均)が優先される', () => {
-		const input = baseInput({
-			purchases: [purchase(0, 400), purchase(40, 400), purchase(80, 400)],
-			provisionalDaysToDeplete: 5 // 仮の値なら 80ml/day になるが無視される
-		});
-		expect(consumptionRatePerDay(input)).toBeCloseTo(10, 10);
+	it('仮の値は最古の擬似観測として混ざり、購入を重ねるほど薄まる', () => {
+		// 仮の値なら 80ml/day。購入履歴は 10ml/day。
+		const purchases = [0, 40, 80, 120, 160, 200, 240].map((d) => purchase(d, 400));
+		const rateAfter = (n: number) =>
+			consumptionRatePerDay(baseInput({ purchases: purchases.slice(0, n), provisionalDaysToDeplete: 5 }))!;
+		// 2 区間の時点で、仮の値(80)より履歴(10)にずっと近い。
+		expect(rateAfter(3)).toBeGreaterThan(10);
+		expect(rateAfter(3)).toBeLessThan(15);
+		// 区間が増えるほど 10 へ近づく。
+		expect(rateAfter(7)).toBeLessThan(rateAfter(3));
+		expect(rateAfter(7)).toBeLessThan(11);
 	});
 
-	it('使い切りイベント 2 件が最優先(空〜空の総購入量 ÷ 期間)', () => {
-		// 10日で空 → 20日で再度空。その間(10<t<=20)に 500ml 購入 → 500/10 = 50ml/day
+	it('使い切り 2 件の区間は、空のあいだを数えない(空〜空の購入量 ÷ 最初の購入から次の空まで)', () => {
+		// 10日で空 → 12日に 500ml 購入 → 20日で再度空。空の 10〜12 日は在庫が無く消費していない。
+		// 500 / (20 − 12) = 62.5ml/day(空白を数える旧方式は 500/10 = 50 と過小だった)。
 		const input = baseInput({
 			purchases: [purchase(0, 500), purchase(12, 500)],
 			ranOutEvents: [ranOut(10), ranOut(20)]
 		});
-		expect(consumptionRatePerDay(input)).toBeCloseTo(50, 10);
+		expect(consumptionRatePerDay(input)).toBeCloseTo(62.5, 10);
+	});
+
+	it('毎回 5 日空けて買う人でも、使い切りを記録していれば在庫があるときのレートになる', () => {
+		// 30 日で 1 本使い切り、5 日後に買う。真のレートは 1/30。
+		const purchases = [0, 35, 70, 105, 140, 175].map((d) => purchase(d, 1));
+		const ranOutEvents = [30, 65, 100, 135, 170].map((d) => ranOut(d));
+		expect(consumptionRatePerDay(baseInput({ purchases }))).toBeCloseTo(1 / 35, 6); // 購入だけでは空白を見分けられない
+		expect(consumptionRatePerDay(baseInput({ purchases, ranOutEvents }))).toBeCloseTo(1 / 30, 6);
 	});
 
 	it('ごく短時間の2購入(期間 < 1日)ではレートが爆発せず仮の値へ落ちる', () => {
@@ -110,13 +126,21 @@ describe('consumptionRatePerDay', () => {
 		expect(consumptionRatePerDay(input)).toBeCloseTo(25, 6);
 	});
 
-	it('1日以上離れた2購入なら長期平均を採用する', () => {
-		const input = baseInput({
-			purchases: [purchase(0, 500), purchase(2, 500)],
-			provisionalDaysToDeplete: 20
-		});
-		// (1000 − 500) / 2日 = 250/日
-		expect(consumptionRatePerDay(input)).toBeCloseTo(250, 6);
+	it('購入 2 件の間隔が変わっても、レートが段差で跳ねない(仮の値の 1/4 未満はまとめる)', () => {
+		// 12 個・仮 60 日(0.2/日)。旧方式は 0.9 日後なら 0.2、1.0 日後なら 12 と跳ねた。
+		const rateWithGap = (gap: number) =>
+			consumptionRatePerDay(
+				baseInput({ purchases: [purchase(0, 12), purchase(gap, 12, 'p2')], provisionalDaysToDeplete: 60 })
+			)!;
+		for (const gap of [0.9, 1, 1.5, 7, 14]) expect(rateWithGap(gap)).toBeCloseTo(0.2, 10);
+		// 仮の日数の 1/4(15 日)以上離れたら区間として使い、仮の値と混ぜる(仮の値 0.2 と観測 0.4 の間)。
+		expect(rateWithGap(30)).toBeGreaterThan(0.2);
+		expect(rateWithGap(30)).toBeLessThan(0.4);
+	});
+
+	it('仮の値が無く、最初の 2 購入が 7 日以内なら 1 件にまとめて推定不能のまま', () => {
+		const input = baseInput({ purchases: [purchase(0, 12), purchase(1, 12, 'p2')] });
+		expect(consumptionRatePerDay(input)).toBeNull();
 	});
 
 	it('内容量 0 の初回では仮の値を採らず null', () => {
@@ -136,7 +160,8 @@ describe('consumptionRatePerDay', () => {
 		expect(rate).not.toBeNull();
 		expect(rate!).toBeGreaterThan(13.34); // 等重み平均より必ず上(直近を重く見る)
 		expect(rate!).toBeLessThan(20); // ただし急には飛びつかない
-		expect(rate!).toBeCloseTo(15.0, 1);
+		// 同時刻の購入は使い切りの後とみなすので、最初の空〜空(0〜30 日)は購入が無く観測にならない。
+		expect(rate!).toBeCloseTo(15.75, 1);
 	});
 
 	// 統合プール(使い切り区間 + 最後の使い切い以降の tail 購入区間)。
@@ -163,7 +188,8 @@ describe('consumptionRatePerDay', () => {
 		expect(rate).not.toBeNull();
 		expect(rate!).toBeGreaterThan(10.5); // 使い切りだけの 10 から購入(20)側へ動く
 		expect(rate!).toBeLessThan(20); // ただし使い切りの重みが残り急には寄らない
-		expect(rate!).toBeCloseTo(12.27, 1);
+		// 90 日の購入は使い切りの後とみなすので、tail は 90→105→120→135 の 3 区間。
+		expect(rate!).toBeCloseTo(14.03, 1);
 	});
 
 	it('tail が使い切りと同ペースならドリフトしない', () => {
@@ -179,12 +205,107 @@ describe('consumptionRatePerDay', () => {
 	});
 });
 
-describe('lengthTrust: 購入区間の長さによる信頼度', () => {
-	it('7 日で 1、3.5 日で 0.5、0 日付近でほぼ 0、7 日超も 1', () => {
-		expect(lengthTrust(7)).toBe(1);
-		expect(lengthTrust(3.5)).toBe(0.5);
-		expect(lengthTrust(0.01)).toBeLessThan(0.01);
-		expect(lengthTrust(30)).toBe(1);
+describe('mergeClose: 近いものをまとめる', () => {
+	const at = (d: number, v = 1) => ({ at: day(d), v });
+	const sum = (a: { at: number; v: number }, b: { at: number; v: number }) => ({ at: a.at, v: a.v + b.v });
+
+	it('最初の区間は fallbackDays 未満をまとめる', () => {
+		expect(mergeClose([at(0), at(6), at(20)], 7, sum)).toEqual([at(0, 2), at(20)]);
+	});
+
+	it('2 つ目以降は 1 つ前の区間の 1/4 未満をまとめる', () => {
+		// 0→60 の次の 60→61 は 60/4 = 15 日未満なのでまとめる。61→120 は区間として残る。
+		expect(mergeClose([at(0), at(60), at(61), at(120)], 7, sum)).toEqual([at(0), at(60, 2), at(120)]);
+	});
+
+	it('まとめても量の合計は変わらない', () => {
+		const merged = mergeClose([at(0), at(1), at(2), at(40), at(41)], 7, sum);
+		expect(merged.reduce((s, x) => s + x.v, 0)).toBe(5);
+	});
+});
+
+describe('早買いの偏り(ADR 0001 改訂)', () => {
+	// 12 個を 60 日ごとに買う(真のレート 0.2 個/日)。
+	const steady = [0, 60, 120, 180, 240];
+
+	it('1.05 日後に買い足しても、その次に空で買っても 0.2 のまま', () => {
+		const added = [...steady, 241.05];
+		expect(consumptionRatePerDay(baseInput({ purchases: added.map((d) => purchase(d, 12)) }))).toBeCloseTo(0.2, 6);
+		// 旧方式(長さの信頼度)では、次のサイクルで 0.155 まで下がっていた。
+		const next = [...added, 360];
+		expect(consumptionRatePerDay(baseInput({ purchases: next.map((d) => purchase(d, 12)) }))).toBeCloseTo(0.2, 6);
+	});
+});
+
+describe('残量補正をレートに使う(ADR 0001 改訂)', () => {
+	it('補正 2 回の差と、その間の購入から消費量を出す', () => {
+		// 購入だけなら 10ml/day。補正では 0日 500 → 10日 300(購入なし)= 20ml/day。
+		const purchases = [purchase(-80, 400), purchase(-40, 400)];
+		const withoutAdjust = consumptionRatePerDay(baseInput({ purchases }))!;
+		const withAdjust = consumptionRatePerDay(
+			baseInput({ purchases, adjustments: [adjust(0, 500), adjust(10, 300)] })
+		)!;
+		expect(withoutAdjust).toBeCloseTo(10, 6);
+		// 補正区間(信頼度 1)と、その前の購入区間(信頼度 0.5、1 区間前)の加重平均。
+		const w = 0.5 * Math.pow(0.5, 1 / 3);
+		expect(withAdjust).toBeCloseTo((w * 400 + 200) / (w * 40 + 10), 6);
+		expect(withAdjust).toBeGreaterThan(13); // 実測の 20 側へ動く
+	});
+
+	it('補正の間に購入があれば足して数える', () => {
+		// 0日 100 → 5日に 300 購入 → 20日 200。消費 = 100 + 300 − 200 = 200 を 20 日 = 10/日。
+		const input = baseInput({ purchases: [purchase(5, 300)], adjustments: [adjust(0, 100), adjust(20, 200)] });
+		expect(consumptionRatePerDay(input)).toBeCloseTo(10, 6);
+	});
+
+	it('続けて打ち直した補正は、後のものだけを使う(ほぼ 0 日の区間を作らない)', () => {
+		// 0日 500、30日 200 と入れた直後に 30日+1分 で 250 に直した。消費 = 500 − 250 を 30 日。
+		const fix: RemainingAdjustment = { ...adjust(30, 250, 'fix'), at: day(30) + 60_000 };
+		const input = baseInput({ adjustments: [adjust(0, 500), adjust(30, 200), fix] });
+		expect(consumptionRatePerDay(input)).toBeCloseTo(250 / (30 + 1 / 1440), 6);
+	});
+
+	it('消費が負になる区間(補正を増やした)は観測に使わない', () => {
+		const input = baseInput({
+			purchases: [purchase(-80, 400), purchase(-40, 400)],
+			adjustments: [adjust(0, 100), adjust(10, 300)]
+		});
+		expect(consumptionRatePerDay(input)).toBeCloseTo(10, 6);
+	});
+});
+
+describe('「空になった」の時刻の読み替え(ADR 0001 改訂)', () => {
+	it('直前 24 時間以内の購入があれば、その最も早い購入の直前に起きたとみなす', () => {
+		const ps = [purchase(10, 1), { ...purchase(10, 1, 'b'), purchasedAt: day(10) + 3_600_000 }];
+		expect(effectiveRanOutAt(day(10.5), ps)).toBe(day(10) - 1);
+		expect(effectiveRanOutAt(day(12), ps)).toBe(day(12)); // 24 時間より前の購入は無関係
+	});
+
+	it('新品を記録してから「空になった」を押しても、新品は残る', () => {
+		// 30 日ごとに 1 本(1/30 本/日)。60 日に新品を記録した 1 時間後に「空になった」。
+		const input = baseInput({
+			purchases: [purchase(0, 1), purchase(30, 1), purchase(60, 1)],
+			ranOutEvents: [{ ...ranOut(60), at: day(60) + 3_600_000 }]
+		});
+		const walk = walkRemaining(input, day(61))!;
+		expect(walk.remaining).toBeCloseTo(1 - 1 / 30, 6);
+	});
+
+	it('残量補正は読み替えない(在庫全体の実測なので)', () => {
+		const input = baseInput({
+			purchases: [purchase(0, 1), purchase(30, 1), purchase(60, 1)],
+			adjustments: [{ ...adjust(60, 0), at: day(60) + 3_600_000 }]
+		});
+		expect(walkRemaining(input, day(60) + 3_600_000)!.remaining).toBe(0);
+	});
+});
+
+describe('未来の日付のイベント', () => {
+	it('now より後の購入は残量にもレートにも使わない', () => {
+		const purchases = [purchase(0, 300), purchase(30, 300)];
+		const now = day(31);
+		const withFuture = baseInput({ purchases: [...purchases, purchase(40, 3000)] });
+		expect(estimate(withFuture, now)).toEqual(estimate(baseInput({ purchases }), now));
 	});
 });
 
@@ -396,7 +517,7 @@ describe('estimate: ウォーク方式(遡及適用しない)', () => {
 		expect(estimate(input, day(80)).remaining).toBeCloseTo(400, 10);
 	});
 
-	// 固定の 1 日未満除外から長さ信頼度(lengthTrust)に置き換えたため、影響は 0 ではなく「ほぼ 0」。
+	// 近い購入はまとめるので、47 分の区間は観測にならない(ADR 0001 改訂)。
 	it('1 日未満の購入区間はレートにほぼ影響しない', () => {
 		const base = [purchase(0, 300), purchase(30, 300)];
 		const sameDay: Purchase = { ...purchase(30, 50, 'same'), purchasedAt: day(30) - 47 * 60 * 1000 };
@@ -431,7 +552,7 @@ describe('estimate: 実データ(トイレットペーパー)', () => {
 			]
 		});
 
-	it('残量は約 7.8、レートは約 0.187(区間はほぼ 7 日以上なので長さ信頼度の影響を受けない)', () => {
+	it('残量は約 7.8、レートは約 0.187', () => {
 		const e = estimate(fixture(), now);
 		expect(Math.abs(e.remaining! - 7.8)).toBeLessThanOrEqual(0.3);
 		expect(e.ratePerDay).toBeCloseTo(0.187, 2);
@@ -441,8 +562,8 @@ describe('estimate: 実データ(トイレットペーパー)', () => {
 		const later = jst('2026-11-13T01:16');
 		const e = estimate(fixture([p('2026-11-13T01:16', 8)]), later);
 		expect(Math.abs(e.remaining! - 15.8)).toBeLessThanOrEqual(0.3);
-		expect(e.ratePerDay).toBeGreaterThanOrEqual(0.19);
-		expect(e.ratePerDay).toBeLessThanOrEqual(0.22);
+		// 買い足しは前の購入にまとまるので、買い足す前のレートとほぼ同じ。
+		expect(Math.abs(e.ratePerDay! - estimate(fixture(), now).ratePerDay!)).toBeLessThanOrEqual(0.01);
 		expect((e.depletionAt! - later) / MS_PER_DAY).toBeGreaterThanOrEqual(70);
 	});
 

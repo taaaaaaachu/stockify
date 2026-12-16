@@ -10,13 +10,6 @@ import type {
 /** 1 日のミリ秒数。 */
 export const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
-/**
- * 履歴からレートを逆算するのに必要な最小の観測期間(日)。
- * これ未満しか離れていない購入/使い切りは、消費レートの情報を持たないとみなし
- * (作成直後のまとめ買い等)、仮の値へフォールバックする。
- */
-export const MIN_SPAN_DAYS = 1;
-
 /** 推定に必要な、ある品目のスナップショット。 */
 export interface EstimateInput {
 	/** 仮の値(初回内容量を約 N 日で使い切る)。null なら未設定。 */
@@ -53,18 +46,6 @@ export interface Estimate {
 	recommendedPurchaseAt: number | null;
 }
 
-function byTimeAsc<T extends { purchasedAt?: number; at?: number }>(getTime: (x: T) => number) {
-	return (a: T, b: T) => getTime(a) - getTime(b);
-}
-
-function sumVolume(purchases: Purchase[], predicate: (p: Purchase) => boolean): number {
-	let total = 0;
-	for (const p of purchases) {
-		if (predicate(p)) total += p.volume;
-	}
-	return total;
-}
-
 /**
  * 消費レート推定の recency 減衰の半減期(サイクル数)。
  * 「H サイクル前の観測は重みが半分」。∞ にすると等重み(=素朴な長期平均)に一致する。
@@ -73,30 +54,45 @@ function sumVolume(purchases: Purchase[], predicate: (p: Purchase) => boolean): 
 export const RATE_HALFLIFE_CYCLES = 3;
 
 /**
- * 購入区間の品質重み(使い切り区間 = 1 に対する相対値)。
- * 使い切り(空→空)は消費の確定サンプルなので重み 1、購入間隔は「買った分が次までに使い切られた」
- * という定常近似にすぎないため 0.5(=半分の信頼度)。統合プールで両者を混ぜるときに効く(ADR 0001 改訂)。
+ * 購入区間の品質重み(アンカー区間 = 1 に対する相対値)。
+ * アンカー区間(使い切り・残量補正の間)は実測にもとづく消費のサンプルなので重み 1、購入間隔は
+ * 「買った分が次までに使い切られた」という定常近似にすぎないため 0.5(=半分の信頼度)。
  */
 export const PURCHASE_QUALITY = 0.5;
 
 /**
- * 購入区間がフル信頼になる長さ(日)。これ未満は日数に比例して線形に割り引く(lengthTrust)。
- * 在庫が十分あるうちの買い足し(安売り・配達都合・記録日のズレ)でも購入区間は短くなり、
- * 「速く消費した」という誤った観測になるため。1 週間あれば生活のリズム 1 周分として信頼する。
+ * 近い購入(アンカー)をまとめる閾値の、1 つ前の区間の長さに対する割合(ADR 0001 改訂)。
+ * 前の区間の 1/4 より早く次が来たら、別の区間にせず前とまとめる。
  */
-export const TRUST_FULL_DAYS = 7;
+export const MERGE_FRACTION = 0.25;
 
-/** 購入区間の長さによる信頼度(0〜1)。TRUST_FULL_DAYS 以上で 1。 */
-export function lengthTrust(days: number): number {
-	return Math.min(1, days / TRUST_FULL_DAYS);
-}
+/** 1 つ前の区間も仮の値も無いときの、まとめる閾値(日)。 */
+export const MERGE_FALLBACK_DAYS = 7;
+
+/** 仮の値を擬似観測としてプールに入れるときの信頼度。 */
+export const PRIOR_WEIGHT = 1;
+
+/**
+ * 「空になった」の直前この時間内に購入があれば、使い切りはその購入より前に起きたとみなす
+ * (新品を記録してから「空になった」を押しても新品を 0 にしない。ADR 0001 改訂)。
+ */
+export const RANOUT_REORDER_WINDOW_MS = MS_PER_DAY;
 
 /** 1 区間(前の基準から次の基準まで)の観測: その間に消費した量・経過日数・信頼度。 */
 export interface RateInterval {
 	days: number;
 	volume: number;
-	/** 信頼度(省略時 1)。使い切り区間 = 1、購入区間 = PURCHASE_QUALITY。 */
+	/** 信頼度(省略時 1)。アンカー区間 = 1、購入区間 = PURCHASE_QUALITY。 */
 	quality?: number;
+	/** 仮の値による擬似観測か(ばらつきの計算からは除く)。 */
+	prior?: boolean;
+}
+
+/** 区間ごとの recency 減衰 w = 0.5^(何区間前か / halfLifeCycles)。最新区間が 1。 */
+function decayWeights(count: number, halfLifeCycles: number): number[] {
+	return Array.from({ length: count }, (_, i) =>
+		halfLifeCycles === Infinity ? 1 : Math.pow(0.5, (count - 1 - i) / halfLifeCycles)
+	);
 }
 
 /**
@@ -106,22 +102,54 @@ export interface RateInterval {
  * 加重期間・加重消費量がともに正のときだけ値を返し、そうでなければ null。
  */
 export function weightedRatePerDay(intervals: RateInterval[], halfLifeCycles: number): number | null {
-	const newest = intervals.length - 1;
+	const w = decayWeights(intervals.length, halfLifeCycles);
 	let weightedVolume = 0;
 	let weightedDays = 0;
-	for (let i = 0; i <= newest; i++) {
-		const age = newest - i;
-		const decay = halfLifeCycles === Infinity ? 1 : Math.pow(0.5, age / halfLifeCycles);
-		const w = decay * (intervals[i].quality ?? 1);
-		weightedVolume += w * intervals[i].volume;
-		weightedDays += w * intervals[i].days;
-	}
+	intervals.forEach((x, i) => {
+		const wq = w[i] * (x.quality ?? 1);
+		weightedVolume += wq * x.volume;
+		weightedDays += wq * x.days;
+	});
 	if (weightedDays <= 0 || weightedVolume <= 0) return null;
 	return weightedVolume / weightedDays;
 }
 
+/**
+ * 時刻順の列で、直前との間隔が「1 つ前の区間の長さ × MERGE_FRACTION」未満の要素を前とまとめる。
+ * 最初の区間では fallbackDays を閾値にする。まとめ方は combine(前, 後) が決める。
+ */
+export function mergeClose<T extends { at: number }>(
+	itemsAsc: T[],
+	fallbackDays: number,
+	combine: (prev: T, next: T) => T
+): T[] {
+	const out: T[] = [];
+	let prevLen: number | null = null;
+	for (const x of itemsAsc) {
+		const last = out[out.length - 1];
+		if (last === undefined) {
+			out.push(x);
+			continue;
+		}
+		const gap = (x.at - last.at) / MS_PER_DAY;
+		const threshold = prevLen !== null ? MERGE_FRACTION * prevLen : fallbackDays;
+		if (gap < threshold) {
+			out[out.length - 1] = combine(last, x);
+		} else {
+			out.push(x);
+			prevLen = gap;
+		}
+	}
+	return out;
+}
+
+interface PurchaseEvent {
+	at: number;
+	volume: number;
+}
+
 /** 同一時刻の購入をまとめる(購入間隔の分解でゼロ幅区間を作らないため)。 */
-function coalescePurchasesByTime(purchasesAsc: Purchase[]): { at: number; volume: number }[] {
+function coalescePurchasesByTime(purchasesAsc: Purchase[]): PurchaseEvent[] {
 	const byTime = new Map<number, number>();
 	for (const p of purchasesAsc) {
 		byTime.set(p.purchasedAt, (byTime.get(p.purchasedAt) ?? 0) + p.volume);
@@ -129,90 +157,161 @@ function coalescePurchasesByTime(purchasesAsc: Purchase[]): { at: number; volume
 	return [...byTime.entries()].sort((a, b) => a[0] - b[0]).map(([at, volume]) => ({ at, volume }));
 }
 
+/** 近い購入を前の購入へまとめる(量を足し、時刻は前のまま)。 */
+function mergePurchases(eventsAsc: PurchaseEvent[], fallbackDays: number): PurchaseEvent[] {
+	return mergeClose(eventsAsc, fallbackDays, (a, b) => ({ at: a.at, volume: a.volume + b.volume }));
+}
+
 /**
  * 時刻順の購入イベント列から購入区間の観測を作る。
  * 区間 i の消費 ≈ その区間の始点で買った量(最新購入分は未消費なので区間の元にしない)。
  */
-function purchaseIntervals(
-	events: { at: number; volume: number }[],
-	quality: number
-): RateInterval[] {
+function purchaseIntervals(events: PurchaseEvent[], quality: number): RateInterval[] {
 	const intervals: RateInterval[] = [];
 	for (let i = 0; i < events.length - 1; i++) {
 		const days = (events[i + 1].at - events[i].at) / MS_PER_DAY;
-		if (days <= 0) continue; // 同時刻は coalesce 済みだが念のため
-		// 短い区間ほど買い足しの可能性が高いので信頼度を下げる(使い切り区間には掛けない)。
-		intervals.push({ days, volume: events[i].volume, quality: quality * lengthTrust(days) });
+		if (days <= 0) continue;
+		intervals.push({ days, volume: events[i].volume, quality });
+	}
+	return intervals;
+}
+
+/** アンカー: その時点の残量が分かっている点(使い切り = 0、残量補正 = 実測値)。 */
+interface Anchor {
+	at: number;
+	value: number;
+}
+
+/**
+ * 使い切りの実効時刻。直前 RANOUT_REORDER_WINDOW_MS 以内(同時刻を含む)に購入があれば、
+ * その中で最も早い購入の 1 ミリ秒前に起きたとみなす(ADR 0001 改訂)。
+ */
+export function effectiveRanOutAt(at: number, purchases: Purchase[]): number {
+	let earliest = Infinity;
+	for (const p of purchases) {
+		if (p.purchasedAt <= at && p.purchasedAt >= at - RANOUT_REORDER_WINDOW_MS) {
+			earliest = Math.min(earliest, p.purchasedAt);
+		}
+	}
+	return earliest === Infinity ? at : earliest - 1;
+}
+
+/**
+ * 使い切りの時刻を実効時刻に読み替えた入力を返す。冪等ではないので、公開関数の入口で 1 回だけ通す。
+ */
+function withEffectiveRanOuts(input: EstimateInput): EstimateInput {
+	return {
+		...input,
+		ranOutEvents: input.ranOutEvents.map((e) => ({ ...e, at: effectiveRanOutAt(e.at, input.purchases) }))
+	};
+}
+
+/** now 以前のイベントだけに絞った入力(未来の日付のイベントは推定に使わない)。 */
+function pastOnly(input: EstimateInput, now: number): EstimateInput {
+	return {
+		...input,
+		purchases: input.purchases.filter((p) => p.purchasedAt <= now),
+		ranOutEvents: input.ranOutEvents.filter((e) => e.at <= now),
+		adjustments: input.adjustments.filter((a) => a.at <= now),
+		usageEvents: (input.usageEvents ?? []).filter((u) => u.at <= now)
+	};
+}
+
+/** 仮の値の擬似観測(初回の量を仮の日数で使った)。仮の値が無ければ空。 */
+function priorObservation(input: EstimateInput, purchasesAsc: Purchase[]): RateInterval[] {
+	const days = input.provisionalDaysToDeplete;
+	const first = purchasesAsc[0];
+	if (days === null || days <= 0 || first === undefined || first.volume <= 0) return [];
+	return [{ days, volume: first.volume, quality: PRIOR_WEIGHT, prior: true }];
+}
+
+/**
+ * 隣り合うアンカーの区間から消費の観測を作る。
+ * 消費量 = 始点の残量 + (始点, 終点] の購入 − 終点の残量。日数は、始点が 0 なら区間内で最初に買った
+ * 時刻から(空のあいだを数えない)、それ以外は始点から。使えない区間(始点 0 で購入なし、消費が負)は除く。
+ */
+function anchorIntervals(anchorsAsc: Anchor[], purchasesAsc: Purchase[]): RateInterval[] {
+	const intervals: RateInterval[] = [];
+	for (let i = 1; i < anchorsAsc.length; i++) {
+		const lo = anchorsAsc[i - 1];
+		const hi = anchorsAsc[i];
+		const inside = purchasesAsc.filter((p) => p.purchasedAt > lo.at && p.purchasedAt <= hi.at);
+		const bought = inside.reduce((sum, p) => sum + p.volume, 0);
+		const volume = lo.value + bought - hi.value;
+		let start = lo.at;
+		if (lo.value <= 0) {
+			if (inside.length === 0) continue;
+			start = inside[0].purchasedAt;
+		}
+		const days = (hi.at - start) / MS_PER_DAY;
+		if (days <= 0 || volume < 0) continue;
+		intervals.push({ days, volume, quality: 1 });
 	}
 	return intervals;
 }
 
 /**
- * 消費レート(volume/day)を推定する。
+ * レート推定に使う観測のプール(古い順)。使い切りの時刻は読み替え済みであること。
  *
- * 優先順位(ADR 0001):
- *  1. 使い切りイベントが 2 件以上 → 空〜空の各区間(信頼度 1)に、
- *     「最後の使い切り以降の購入区間」(信頼度 PURCHASE_QUALITY)を足した統合プールを加重平均。
- *     使い切りが確定サンプルとして支配しつつ、使い切りが古くなると最近の購入ペースが効いてくる。
- *  2. 使い切りが 1 件以下 → 購入間隔だけで加重平均。
- *  3. 仮の値 → 初回内容量 ÷ 想定日数。
- *
- * 1・2 とも複数の区間観測を、直近ほど重い指数減衰 × 区間の信頼度で加重平均する
- * (halfLifeCycles = ∞ かつ信頼度一律なら素朴な長期平均に一致)。これにより、購入を重ねるほど
- * 精度が上がりつつ、生活の変化には数サイクルで追従し、大昔のパターンは自然に薄れる。
- * どの手段も使えなければ null。
+ * ADR 0001 改訂:
+ *  - アンカー(使い切り・残量補正)の区間が 1 つ以上あれば、
+ *    [仮の値] + 最初のアンカーより前の購入区間 + アンカー区間 + 最後のアンカーより後の購入区間。
+ *    購入区間の信頼度は PURCHASE_QUALITY。時間的に重ならないので同じ期間を二重に数えない。
+ *  - 無ければ [仮の値] + 購入区間(信頼度 1)。
+ *  購入・アンカーとも、近いものは mergeClose でまとめてから区間にする。
  */
-export function consumptionRatePerDay(input: EstimateInput): number | null {
-	const purchases = [...input.purchases].sort(byTimeAsc((p) => p.purchasedAt));
-	const ranOuts = [...input.ranOutEvents].sort(byTimeAsc((e) => e.at));
+function ratePool(input: EstimateInput): { pool: RateInterval[]; fallback: RateInterval[] } {
+	const purchases = [...input.purchases].sort((a, b) => a.purchasedAt - b.purchasedAt);
+	const prior = priorObservation(input, purchases);
+	const provisional = input.provisionalDaysToDeplete;
+	const fallbackDays =
+		provisional !== null && provisional > 0 ? MERGE_FRACTION * provisional : MERGE_FALLBACK_DAYS;
 	const events = coalescePurchasesByTime(purchases);
 
-	// 1. 使い切り区間 + 最後の使い切り以降の購入区間(tail)を1プールに統合して加重平均。
-	const ranOutTimes = [...new Set(ranOuts.map((e) => e.at))].sort((a, b) => a - b);
-	if (ranOutTimes.length >= 2) {
-		const span = (ranOutTimes[ranOutTimes.length - 1] - ranOutTimes[0]) / MS_PER_DAY;
-		if (span >= MIN_SPAN_DAYS) {
-			// 使い切り区間(空→空、信頼度 1)。
-			const pool: RateInterval[] = [];
-			for (let i = 1; i < ranOutTimes.length; i++) {
-				const lo = ranOutTimes[i - 1];
-				const hi = ranOutTimes[i];
-				const volume = sumVolume(purchases, (p) => p.purchasedAt > lo && p.purchasedAt <= hi);
-				pool.push({ days: (hi - lo) / MS_PER_DAY, volume, quality: 1 });
-			}
-			// tail: 最後の使い切りより後の購入区間(信頼度 PURCHASE_QUALITY)を時系列で後ろに足す。
-			// 使い切りをマメに記録している間は tail が生じず、従来どおり使い切り区間だけになる。
-			const lastRanOut = ranOutTimes[ranOutTimes.length - 1];
-			const tail = events.filter((e) => e.at > lastRanOut);
-			pool.push(...purchaseIntervals(tail, PURCHASE_QUALITY));
+	// 購入区間だけのプール(アンカー区間が無いとき・使えないときの受け皿)。
+	const fallback = [...prior, ...purchaseIntervals(mergePurchases(events, fallbackDays), 1)];
 
-			const rate = weightedRatePerDay(pool, RATE_HALFLIFE_CYCLES);
-			if (rate !== null) return rate;
-		}
-	}
+	// 同時刻は使い切り → 補正の順(ウォークでも補正が後に勝つ)。
+	const anchors = mergeClose(
+		[
+			...input.ranOutEvents.map((e) => ({ at: e.at, value: 0, order: 0 })),
+			...input.adjustments.map((a) => ({ at: a.at, value: Math.max(0, a.remaining), order: 1 }))
+		].sort((a, b) => a.at - b.at || a.order - b.order),
+		fallbackDays,
+		(_prev, next) => next
+	);
+	const anchored = anchorIntervals(anchors, purchases);
+	if (anchored.length === 0) return { pool: fallback, fallback };
 
-	// 2. 購入間隔の(recency 加重)長期平均。
-	if (events.length >= 2) {
-		const span = (events[events.length - 1].at - events[0].at) / MS_PER_DAY;
-		// 期間が短すぎる(=作成直後にまとめて買い足した等)と極小の時間で割って
-		// レートが爆発するため、最低期間を満たすまでは採用せず仮の値へ落とす。
-		if (span >= MIN_SPAN_DAYS) {
-			const rate = weightedRatePerDay(purchaseIntervals(events, 1), RATE_HALFLIFE_CYCLES);
-			if (rate !== null) return rate;
-		}
-	}
+	const first = anchors[0].at;
+	const last = anchors[anchors.length - 1].at;
+	const head = mergePurchases(events.filter((e) => e.at < first), fallbackDays);
+	const tail = mergePurchases(events.filter((e) => e.at > last), fallbackDays);
+	const pool = [
+		...prior,
+		...purchaseIntervals(head, PURCHASE_QUALITY),
+		...anchored,
+		...purchaseIntervals(tail, PURCHASE_QUALITY)
+	];
+	return { pool, fallback };
+}
 
-	// 3. 仮の値
-	if (
-		input.provisionalDaysToDeplete !== null &&
-		input.provisionalDaysToDeplete > 0 &&
-		purchases.length >= 1
-	) {
-		const firstVolume = purchases[0].volume;
-		if (firstVolume > 0) return firstVolume / input.provisionalDaysToDeplete;
-	}
+/** 読み替え済みの入力からレートを求める(内部用)。 */
+function rateOf(input: EstimateInput): number | null {
+	const { pool, fallback } = ratePool(input);
+	return weightedRatePerDay(pool, RATE_HALFLIFE_CYCLES) ?? weightedRatePerDay(fallback, RATE_HALFLIFE_CYCLES);
+}
 
-	return null;
+/**
+ * 消費レート(volume/day)を推定する(ADR 0001 とその改訂)。
+ *
+ * 観測のプール(ratePool)を、直近ほど重い指数減衰 × 区間の信頼度で加重平均する。
+ * アンカー(使い切り・残量補正)の区間があればそれを主に、前後の購入区間を半分の信頼度で足す。
+ * 無ければ購入区間だけ。仮の値は常に最古の擬似観測として入り、データが増えるほど薄まる。
+ * どの観測も無ければ null。
+ */
+export function consumptionRatePerDay(input: EstimateInput): number | null {
+	return rateOf(withEffectiveRanOuts(input));
 }
 
 /** 残量推移の 1 点。 */
@@ -242,7 +341,7 @@ const KIND_ORDER: Record<WalkEvent['kind'], number> = { add: 0, sub: 1, set: 2 }
 /**
  * イベント(購入・使い切り・残量補正)を時系列にたどって残量を求める(ADR 0001 再々改訂)。
  *
- * - 区間 [tᵢ, tᵢ₊₁] は「tᵢ 時点で確定していた購入・使い切りだけから推定したレート」で消費する。
+ * - 区間 [tᵢ, tᵢ₊₁] は「tᵢ 時点で確定していた購入・使い切り・補正だけから推定したレート」で消費する。
  *   後から入ったイベントが、終わった区間の消費を書き換えない(遡及適用しない)。
  *   例外として、始点でレートが出せない区間(仮の値なしの初回区間など)は最初に推定できたレートで埋める。
  *   消費 0 にすると、補正するまで初回購入分が丸ごと残り続けるため。
@@ -251,8 +350,14 @@ const KIND_ORDER: Record<WalkEvent['kind'], number> = { add: 0, sub: 1, set: 2 }
  *   推定モードでは使用イベントを無視する。
  * - 区間の途中で 0 に達したらそこで消費を止め、その時刻を emptyAt に記録する。
  * - now より後のイベントは無視し、最後のイベントから now までも同じルールで消費する。
+ * - 使い切りは、直前に記録した購入より前に起きたものとして扱う(effectiveRanOutAt)。
  */
 export function walkRemaining(input: EstimateInput, now: number): RemainingWalk | null {
+	return walk(withEffectiveRanOuts(pastOnly(input, now)), now);
+}
+
+/** 読み替え済み・now 以前に絞った入力でのウォーク(内部用)。 */
+function walk(input: EstimateInput, now: number): RemainingWalk | null {
 	const manual = input.trackingMode === 'manual';
 	const events: WalkEvent[] = [
 		...input.purchases.map((p) => ({ t: p.purchasedAt, kind: 'add' as const, amount: p.volume })),
@@ -264,15 +369,16 @@ export function walkRemaining(input: EstimateInput, now: number): RemainingWalk 
 
 	events.sort((a, b) => a.t - b.t || KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
 
-	// 各イベント直後に始まる区間のレート(その時点までに確定している購入・使い切りだけから推定)。
+	// 各イベント直後に始まる区間のレート(その時点までに確定している購入・使い切り・補正だけから推定)。
 	// 手動モードは時間経過で消費しないので常に 0。
 	const rates = events.map((ev) =>
 		manual
 			? 0
-			: consumptionRatePerDay({
+			: rateOf({
 					...input,
 					purchases: input.purchases.filter((p) => p.purchasedAt <= ev.t),
-					ranOutEvents: input.ranOutEvents.filter((e) => e.at <= ev.t)
+					ranOutEvents: input.ranOutEvents.filter((e) => e.at <= ev.t),
+					adjustments: input.adjustments.filter((a) => a.at <= ev.t)
 				})
 	);
 	const firstKnownRate = rates.find((r) => r !== null) ?? 0;
@@ -337,10 +443,12 @@ export function estimate(input: EstimateInput, now: number): Estimate {
 			recommendedPurchaseAt: null
 		};
 	}
-	const ratePerDay = consumptionRatePerDay(input);
-	const walk = walkRemaining(input, now);
+	// 未来の日付のイベントは、残量にもレートにも使わない。
+	const known = withEffectiveRanOuts(pastOnly(input, now));
+	const ratePerDay = rateOf(known);
+	const walked = walk(known, now);
 
-	if (walk === null) {
+	if (walked === null) {
 		return {
 			ratePerDay,
 			remaining: null,
@@ -350,10 +458,10 @@ export function estimate(input: EstimateInput, now: number): Estimate {
 		};
 	}
 
-	const { remaining } = walk;
+	const { remaining } = walked;
 	let depletionAt: number | null = null;
 	if (ratePerDay !== null && ratePerDay > 0) {
-		depletionAt = remaining > 0 ? now + (remaining / ratePerDay) * MS_PER_DAY : (walk.emptyAt ?? now);
+		depletionAt = remaining > 0 ? now + (remaining / ratePerDay) * MS_PER_DAY : (walked.emptyAt ?? now);
 	}
 
 	let recommendedPurchaseAt: number | null = null;
