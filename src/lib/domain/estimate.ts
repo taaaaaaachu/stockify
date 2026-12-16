@@ -377,6 +377,8 @@ function ratePool(input: EstimateInput): { pool: RateInterval[]; fallback: RateI
  * 短い周期の品目で、外れた仮の値が何サイクルも残らないようにする。レートは仮の値のまま。
  */
 function capPrior(pool: RateInterval[]): RateInterval[] {
+	// 観測が 1 区間だけなら縮めない(早買いと本当に速い消費を区別できないので、仮の値で受け止める)。
+	if (pool.filter((x) => !x.prior).length < 2) return pool;
 	const typical = typicalIntervalDays(pool);
 	if (typical === null) return pool;
 	return pool.map((x) =>
@@ -393,31 +395,36 @@ function firstMergeDays(input: EstimateInput): number {
 }
 
 /**
- * 購入しか記録していない期間の残量の上限(ADR 0001 改訂の見直し 2)。
- * 最後のアンカーより後の購入を(レート推定と同じく)まとめ、直近 BALANCE_PURCHASES 回の購入の合計から、
- * その最初の購入から now までを今のレートで使った量を引く(その購入の直前はほぼ空だったとみなす。
- * 購入間隔からレートを出すときと同じ仮定)。ウォークは遡らないので、初期のレートの誤差が「実在しない在庫」
- * として残り続ける。この上限で、それを直近の収支に合わせて消す。
- * アンカーがあり、その後の購入が BALANCE_PURCHASES 回に満たなければ、アンカーからのウォークを信じて null。
- * アンカーが無ければ購入 2 回から使う。
+ * 購入しか記録していない品目の残量の上限(ADR 0001 改訂の見直し 2・3)。
+ * 購入を(レート推定と同じく)まとめ、直近 BALANCE_PURCHASES 回の購入を、最初の購入の直前は空だったと
+ * みなして今のレートでたどり直した残量(途中も 0 で止める)。購入間隔からレートを出すときと同じ仮定。
+ * ウォークは遡らないので、初期のレートの誤差が「実在しない在庫」として残り続ける。この上限で、それを
+ * 直近の収支に合わせて消す。
+ *
+ * 「買う直前は空」と言えない場合は掛けない(null):
+ *  - 使い切り・残量補正(アンカー)がある。実測の残量を、購入の仮定で上書きしない。
+ *  - たどり直す期間に定期便の購入がある。定期便は在庫に関係なく届く。
+ *  - まとめた後の購入が 2 回未満。
  */
 function balanceCap(input: EstimateInput, rate: number, now: number): { remaining: number; emptyAt: number | null } | null {
 	if (rate <= 0) return null;
-	const anchorTimes = [...input.ranOutEvents.map((e) => e.at), ...input.adjustments.map((a) => a.at)];
-	const lastAnchor = anchorTimes.length > 0 ? Math.max(...anchorTimes) : null;
+	if (input.ranOutEvents.length > 0 || input.adjustments.length > 0) return null;
 	const purchases = [...input.purchases].sort((a, b) => a.purchasedAt - b.purchasedAt);
-	const events = mergePurchases(
-		coalescePurchasesByTime(purchases).filter((e) => lastAnchor === null || e.at > lastAnchor),
-		firstMergeDays(input)
-	);
-	const needed = lastAnchor === null ? 2 : BALANCE_PURCHASES;
-	if (events.length < needed) return null;
+	const events = mergePurchases(coalescePurchasesByTime(purchases), firstMergeDays(input));
+	if (events.length < 2) return null;
 	const recent = events.slice(-BALANCE_PURCHASES);
 	const start = recent[0].at;
-	const bought = recent.reduce((sum, e) => sum + e.volume, 0);
-	const remaining = bought - (rate * (now - start)) / MS_PER_DAY;
-	if (remaining > 0) return { remaining, emptyAt: null };
-	return { remaining: 0, emptyAt: start + (bought / rate) * MS_PER_DAY };
+	if (purchases.some((p) => p.purchasedAt >= start && p.source === 'subscription')) return null;
+
+	let remaining = 0;
+	let t = start;
+	for (const e of recent) {
+		remaining = Math.max(0, remaining - (rate * (e.at - t)) / MS_PER_DAY) + e.volume;
+		t = e.at;
+	}
+	const emptyAt = t + (remaining / rate) * MS_PER_DAY;
+	remaining = Math.max(0, remaining - (rate * (now - t)) / MS_PER_DAY);
+	return { remaining, emptyAt: remaining > 0 ? null : emptyAt };
 }
 
 /** 読み替え済みの入力から、レートとその推定に使ったプールを求める(内部用)。 */

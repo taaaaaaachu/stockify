@@ -819,13 +819,51 @@ describe('購入しか記録していない期間の残量(ADR 0001 改訂の見
 		expect(e.remaining).toBeCloseTo(7 - 2 / 30, 1);
 	});
 
-	it('アンカーの後の購入が 3 回に満たなければ、アンカーからのウォークを使う', () => {
-		// 補正で 5 と測った直後の 1 回の購入は、上限を掛けない(補正の情報を捨てない)。
+	it('使い切り・補正があれば上限を掛けない(実測の残量を上書きしない)', () => {
 		const input = baseInput({
-			purchases: [purchase(0, 1), purchase(30, 1), purchase(61, 1)],
+			purchases: [purchase(0, 1), purchase(30, 1), purchase(61, 1), purchase(91, 1), purchase(121, 1)],
 			adjustments: [adjust(60, 5)]
 		});
-		expect(walkRemaining(input, day(61))!.remaining).toBeCloseTo(6, 1);
+		// 60 日に 5、以後 1 個ずつ 3 回買い 1/30 で使う → 121 日に約 8 − 61/30 ≈ 5.97。
+		expect(walkRemaining(input, day(121))!.remaining).toBeCloseTo(8 - 61 / 30, 1);
+	});
+
+	it('予備ありの補正のあと、定期便が 3 回届いても予備が残り、推奨日が近くに出ない', () => {
+		// 1 本/30 日を使い、定期便も 30 日ごとに 1 本。300 日に「残り 2 本(予備 1 本)」と補正。
+		const delivered = (d: number): Purchase => ({ ...purchase(d, 1, `s${d}`), source: 'subscription' });
+		const purchases = Array.from({ length: 14 }, (_, i) => delivered(i * 30));
+		const input = baseInput({
+			purchases,
+			adjustments: [adjust(300, 2)],
+			subscriptions: [{ nextDeliveryAt: day(420), intervalDays: 30, volume: 1 }]
+		});
+		const e = estimate(input, day(390));
+		expect(e.remaining!).toBeGreaterThan(1.8);
+		expect(e.recommendedPurchaseAt === null || e.recommendedPurchaseAt > day(390 + 30)).toBe(true);
+	});
+
+	it('定期便の購入には上限を掛けない(在庫に関係なく届くので)', () => {
+		// 同じ購入履歴(仮 60 日・真 30 日)で、自分で買った場合だけ上限で残量が下がる。
+		const asSource = (source: Purchase['source']) =>
+			estimate(
+				baseInput({
+					purchases: history(4).map((p) => ({ ...p, source })),
+					provisionalDaysToDeplete: 60
+				}),
+				day(100)
+			).remaining!;
+		expect(asSource('manual')).toBeLessThan(asSource('subscription'));
+	});
+
+	it('購入直後の残量は、買った量から今のレートで使った量を引いた値を下回らない', () => {
+		// 仮 7 日・真 30 日(レートは高めに出る)。買った直後に、買った量より少なくならない。
+		for (const n of [2, 3, 5]) {
+			const purchases = history(n);
+			const now = day((n - 1) * 30);
+			const e = estimate(baseInput({ purchases, provisionalDaysToDeplete: 7 }), now);
+			expect(e.remaining!).toBeGreaterThanOrEqual(1 - 1e-9);
+			expect(e.depletionAt!).toBeGreaterThan(now);
+		}
 	});
 });
 
