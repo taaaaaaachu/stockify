@@ -1,6 +1,12 @@
 import type { ProductLink, StockItem, TrackingMode } from '#lib/types.js';
 import type { AppSettings, ItemBundle } from '#lib/repo/types.js';
-import { estimate, estimateInputFromItem, MS_PER_DAY, type Estimate } from './estimate';
+import {
+	estimate,
+	estimateInputFromItem,
+	MS_PER_DAY,
+	type Estimate,
+	type SubscriptionSchedule
+} from './estimate';
 
 /** ダッシュボード上の品目の状態。 */
 export type StockStatus =
@@ -38,16 +44,17 @@ function hasActiveSubscription(bundle: ItemBundle): boolean {
 }
 
 /**
- * アクティブ(一時停止でない)な定期便のうち、最も早い次回配送日。
- * 補充が枯渇前に届くかの判定に使う(ADR 0002 改訂)。アクティブな定期便が無ければ null。
+ * アクティブ(一時停止でない)な定期便の配送予定。
+ * 将来の残量に織り込み、補充で足りるかの判定に使う(ADR 0001 改訂・ADR 0002 再改訂)。
  */
-function earliestActiveDeliveryAt(bundle: ItemBundle): number | null {
-	let earliest: number | null = null;
-	for (const s of bundle.subscriptions) {
-		if (s.paused) continue;
-		if (earliest === null || s.nextDeliveryAt < earliest) earliest = s.nextDeliveryAt;
-	}
-	return earliest;
+export function activeSubscriptionSchedules(bundle: ItemBundle): SubscriptionSchedule[] {
+	return bundle.subscriptions
+		.filter((s) => !s.paused)
+		.map((s) => ({
+			nextDeliveryAt: s.nextDeliveryAt,
+			intervalDays: s.intervalDays,
+			volume: s.volumePerDelivery * s.quantityPerDelivery
+		}));
 }
 
 /**
@@ -75,7 +82,7 @@ export function buildRow(bundle: ItemBundle, settings: AppSettings, now: number)
 	const active = hasActiveSubscription(bundle);
 	const input = estimateInputFromItem(bundle.item, {
 		defaultLeadTimeDays: settings.defaultLeadTimeDays,
-		nextSubscriptionDeliveryAt: earliestActiveDeliveryAt(bundle),
+		subscriptions: activeSubscriptionSchedules(bundle),
 		purchases: bundle.purchases,
 		ranOutEvents: bundle.ranOutEvents,
 		adjustments: bundle.adjustments,

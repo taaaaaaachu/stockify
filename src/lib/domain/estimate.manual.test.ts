@@ -39,7 +39,7 @@ const manualInput = (over: Partial<EstimateInput> = {}): EstimateInput => ({
 	provisionalDaysToDeplete: null,
 	leadTimeDays: null,
 	defaultLeadTimeDays: 7,
-	nextSubscriptionDeliveryAt: null,
+	subscriptions: [],
 	purchases: [],
 	ranOutEvents: [],
 	adjustments: [],

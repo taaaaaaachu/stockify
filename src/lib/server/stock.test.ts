@@ -280,7 +280,7 @@ describe('手動モード(ADR 0013)', () => {
 	const remainingOf = (itemId: string, now: number) => {
 		const b = stock.getBundle(db, hhA, itemId)!;
 		return estimate(
-			estimateInputFromItem(b.item, { defaultLeadTimeDays: 7, nextSubscriptionDeliveryAt: null, ...b }),
+			estimateInputFromItem(b.item, { defaultLeadTimeDays: 7, ...b, subscriptions: [] }),
 			now
 		).remaining;
 	};

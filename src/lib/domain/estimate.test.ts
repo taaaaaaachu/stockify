@@ -4,6 +4,10 @@ import {
 	estimate,
 	effectiveRanOutAt,
 	mergeClose,
+	projectedDepletionAt,
+	rateVariation,
+	CV_PRIOR,
+	SAFETY_Z,
 	walkRemaining,
 	weightedRatePerDay,
 	MS_PER_DAY,
@@ -42,7 +46,7 @@ const baseInput = (over: Partial<EstimateInput> = {}): EstimateInput => ({
 	provisionalDaysToDeplete: null,
 	leadTimeDays: null,
 	defaultLeadTimeDays: 7,
-	nextSubscriptionDeliveryAt: null,
+	subscriptions: [],
 	purchases: [],
 	ranOutEvents: [],
 	adjustments: [],
@@ -448,15 +452,19 @@ describe('estimate: 枯渇予想日・購入推奨日', () => {
 		expect(e.depletionAt).toBeCloseTo(day(30), -1);
 	});
 
-	it('購入推奨日 = 枯渇予想日 − 既定リードタイム', () => {
+	// 仮の値だけの品目はばらつきが分からないので、変動係数は既定値 CV_PRIOR。
+	const margin = 1 + SAFETY_Z * CV_PRIOR;
+
+	it('購入推奨日 = now + 枯渇までの日数 ÷ (1 + z·cv) − 既定リードタイム', () => {
 		const input = baseInput({
 			purchases: [purchase(0, 300)],
 			provisionalDaysToDeplete: 30, // 10ml/day
 			defaultLeadTimeDays: 7
 		});
-		// 枯渇30日目 − 7日 = 23日目
+		// 10日時点で枯渇まで 20 日。余裕を見て 20 / 1.256 ≈ 15.9 日 → 25.9日目 − 7日 ≈ 18.9日目
 		const e = estimate(input, day(10));
-		expect(e.recommendedPurchaseAt).toBeCloseTo(day(23), -1);
+		expect(e.depletionAt).toBeCloseTo(day(30), -1); // 表示する枯渇予想は点推定のまま
+		expect(e.recommendedPurchaseAt).toBeCloseTo(day(10 + 20 / margin - 7), -1);
 	});
 
 	it('品目固有リードタイムが既定を上書きする', () => {
@@ -466,32 +474,49 @@ describe('estimate: 枯渇予想日・購入推奨日', () => {
 			defaultLeadTimeDays: 7,
 			leadTimeDays: 3
 		});
-		// 枯渇30日目 − 3日 = 27日目
 		const e = estimate(input, day(10));
-		expect(e.recommendedPurchaseAt).toBeCloseTo(day(27), -1);
+		expect(e.recommendedPurchaseAt).toBeCloseTo(day(10 + 20 / margin - 3), -1);
 	});
 
-	it('次回配送が枯渇予想日までに届くなら購入推奨日を出さない', () => {
+	it('残量 0 なら 尽きた時刻 − リードタイム(余裕は掛けない)', () => {
+		const input = baseInput({ purchases: [purchase(0, 300)], provisionalDaysToDeplete: 30 });
+		const e = estimate(input, day(40));
+		expect(e.recommendedPurchaseAt).toBeCloseTo(day(30 - 7), -1);
+	});
+
+	const sub = (nextDay: number, volume: number, intervalDays = 30) => ({
+		nextDeliveryAt: day(nextDay),
+		intervalDays,
+		volume
+	});
+
+	it('定期便の配送で 1 年以上足りるなら購入推奨日を出さない', () => {
 		const input = baseInput({
 			purchases: [purchase(0, 300)],
-			provisionalDaysToDeplete: 30, // 枯渇30日目
-			nextSubscriptionDeliveryAt: day(25) // 枯渇前に届く
+			provisionalDaysToDeplete: 30, // 10ml/day、枯渇30日目
+			subscriptions: [sub(25, 300)] // 30 日ごとに 300 = 消費に追いついている
 		});
 		const e = estimate(input, day(10));
 		expect(e.depletionAt).not.toBeNull();
 		expect(e.recommendedPurchaseAt).toBeNull();
 	});
 
-	it('次回配送が枯渇予想日より後なら購入推奨日を出す(スキップ等で補充が間に合わない)', () => {
+	it('次回配送が枯渇に間に合わなければ、定期便が無いときと同じ推奨日', () => {
+		const base = { purchases: [purchase(0, 300)], provisionalDaysToDeplete: 30 };
+		const late = estimate(baseInput({ ...base, subscriptions: [sub(45, 300)] }), day(10));
+		const none = estimate(baseInput(base), day(10));
+		expect(late.recommendedPurchaseAt).toBeCloseTo(none.recommendedPurchaseAt!, -1);
+	});
+
+	it('配送量が足りなければ、配送後に尽きる時刻から推奨日を出す', () => {
+		// 10日時点で残量 200(10/日)。25日に 50 届く → 35日に尽きる。
 		const input = baseInput({
 			purchases: [purchase(0, 300)],
-			provisionalDaysToDeplete: 30, // 枯渇30日目
-			defaultLeadTimeDays: 7,
-			nextSubscriptionDeliveryAt: day(45) // 枯渇に間に合わない
+			provisionalDaysToDeplete: 30,
+			subscriptions: [sub(25, 50)]
 		});
 		const e = estimate(input, day(10));
-		// 定期便があっても間に合わないので通常どおり 23日目
-		expect(e.recommendedPurchaseAt).toBeCloseTo(day(23), -1);
+		expect(e.recommendedPurchaseAt).toBeCloseTo(day(10 + 25 / margin - 7), -1);
 	});
 
 	it('レートが出せなければ枯渇・推奨日とも null', () => {
@@ -571,5 +596,63 @@ describe('estimate: 実データ(トイレットペーパー)', () => {
 		const e = estimate(fixture([p('2026-11-13T00:41', 8)]), now);
 		expect(Math.abs(e.remaining! - 15.8)).toBeLessThanOrEqual(0.3);
 		expect(e.remaining).toBeCloseTo(estimate(fixture(), now).remaining! + 8, 10);
+	});
+});
+
+describe('projectedDepletionAt: 定期便込みの枯渇予想', () => {
+	it('定期便が無ければ now + 残量 ÷ レート', () => {
+		expect(projectedDepletionAt(100, 10, [], day(0))).toBe(day(10));
+	});
+
+	it('0 になる時刻ちょうどに届く配送は間に合ったとみなす', () => {
+		const subs = [{ nextDeliveryAt: day(10), intervalDays: 0, volume: 50 }];
+		expect(projectedDepletionAt(100, 10, subs, day(0))).toBe(day(15));
+	});
+
+	it('遅延生成がまだの過去の予定日は、今届くものとして扱う', () => {
+		const subs = [{ nextDeliveryAt: day(-3), intervalDays: 0, volume: 50 }];
+		expect(projectedDepletionAt(0, 10, subs, day(0))).toBe(day(5));
+	});
+
+	it('複数の定期便の配送を時刻順に足す', () => {
+		const subs = [
+			{ nextDeliveryAt: day(8), intervalDays: 0, volume: 30 },
+			{ nextDeliveryAt: day(5), intervalDays: 0, volume: 20 }
+		];
+		// 100 → 5日 50+20=70 → 8日 40+30=70 → 15日に 0
+		expect(projectedDepletionAt(100, 10, subs, day(0))).toBeCloseTo(day(15), -1);
+	});
+
+	it('1 年以内に 0 にならなければ null', () => {
+		const subs = [{ nextDeliveryAt: day(5), intervalDays: 7, volume: 100 }];
+		expect(projectedDepletionAt(100, 10, subs, day(0))).toBeNull();
+	});
+});
+
+describe('rateVariation: レートのばらつき', () => {
+	it('観測が 1 つ以下なら既定値', () => {
+		expect(rateVariation([])).toBe(CV_PRIOR);
+		expect(rateVariation([{ days: 30, volume: 300 }])).toBe(CV_PRIOR);
+	});
+
+	it('仮の値の擬似観測は数えない', () => {
+		const pool = [
+			{ days: 5, volume: 300, prior: true },
+			{ days: 30, volume: 300 }
+		];
+		expect(rateVariation(pool)).toBe(CV_PRIOR);
+	});
+
+	it('同じペースの観測が続くほど 0 へ近づき、ばらつくほど大きい', () => {
+		const steady = Array.from({ length: 12 }, () => ({ days: 30, volume: 300 }));
+		const noisy = Array.from({ length: 12 }, (_, i) => ({ days: i % 2 === 0 ? 20 : 40, volume: 300 }));
+		expect(rateVariation(steady)).toBeLessThan(CV_PRIOR);
+		expect(rateVariation(steady.slice(0, 3))).toBeGreaterThan(rateVariation(steady));
+		expect(rateVariation(noisy)).toBeGreaterThan(CV_PRIOR);
+	});
+
+	it('上限は 1', () => {
+		const wild = Array.from({ length: 12 }, (_, i) => ({ days: i % 2 === 0 ? 1 : 100, volume: 300 }));
+		expect(rateVariation(wild)).toBe(1);
 	});
 });

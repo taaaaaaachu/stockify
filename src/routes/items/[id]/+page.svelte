@@ -36,8 +36,8 @@
 			? remainingTrajectory(
 					estimateInputFromItem(bundle.item, {
 						defaultLeadTimeDays: store.settings.defaultLeadTimeDays,
-						// 残量推移(グラフ)はレートと履歴だけで決まり、この値は使わないため null で足りる。
-						nextSubscriptionDeliveryAt: null,
+						// 残量推移(グラフ)はレートと履歴だけで決まり、定期便の予定は使わないため空で足りる。
+						subscriptions: [],
 						purchases: bundle.purchases,
 						ranOutEvents: bundle.ranOutEvents,
 						adjustments: bundle.adjustments,

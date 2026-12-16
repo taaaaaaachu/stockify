@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { buildDashboard, buildRow, filterByMode, lowStockList, shoppingList } from './dashboard';
+import {
+	activeSubscriptionSchedules,
+	buildDashboard,
+	buildRow,
+	filterByMode,
+	lowStockList,
+	shoppingList
+} from './dashboard';
 import { MS_PER_DAY } from './estimate';
 import type { AppSettings, ItemBundle } from '#lib/repo/types.js';
 import type { Purchase, StockItem, Subscription } from '#lib/types.js';
@@ -49,7 +56,7 @@ describe('buildRow: 状態判定', () => {
 	it('残量が十分なら ok', () => {
 		const b = bundle({
 			item: item({ provisionalDaysToDeplete: 30 }),
-			purchases: [purchase(0, 300)] // 10ml/day、枯渇30日目、推奨23日目
+			purchases: [purchase(0, 300)] // 10ml/day、枯渇30日目、推奨は余裕を見て約19日目
 		});
 		const row = buildRow(b, settings, day(10));
 		expect(row.status).toBe('ok');
@@ -58,7 +65,7 @@ describe('buildRow: 状態判定', () => {
 	it('購入推奨日を過ぎたら restock', () => {
 		const b = bundle({
 			item: item({ provisionalDaysToDeplete: 30 }),
-			purchases: [purchase(0, 300)] // 推奨23日目
+			purchases: [purchase(0, 300)] // 推奨は約19日目
 		});
 		const row = buildRow(b, settings, day(25));
 		expect(row.status).toBe('restock');
@@ -117,6 +124,36 @@ describe('buildRow: 状態判定', () => {
 		const row = buildRow(b, settings, day(25));
 		expect(row.hasActiveSubscription).toBe(false);
 		expect(row.status).toBe('restock');
+	});
+
+	it('配送が枯渇前に届いても、量(内容量 × 個数)が足りなければ restock', () => {
+		// 27日時点で残量 30(10/日)。28日に 20×2 = 40 届いても 20+40 = 60 → 34日に尽きる(次の配送は58日)。
+		// 推奨日 = 27 + 7 / 1.256 − 7 ≈ 25.6日目で、もう過ぎている。量を見ない旧方式では推奨なしだった。
+		const b = bundle({
+			item: item({ provisionalDaysToDeplete: 30 }),
+			purchases: [purchase(0, 300)],
+			subscriptions: [sub({ nextDeliveryAt: day(28), volumePerDelivery: 20, quantityPerDelivery: 2 })]
+		});
+		const row = buildRow(b, settings, day(27));
+		expect(row.estimate.recommendedPurchaseAt).not.toBeNull();
+		expect(row.status).toBe('restock');
+	});
+});
+
+describe('activeSubscriptionSchedules', () => {
+	it('一時停止中を除き、1 回の量は 内容量 × 個数', () => {
+		const s = (id: string, paused: boolean): Subscription => ({
+			id,
+			itemId: 'i',
+			intervalDays: 14,
+			nextDeliveryAt: day(3),
+			volumePerDelivery: 250,
+			quantityPerDelivery: 3,
+			paused
+		});
+		expect(activeSubscriptionSchedules(bundle({ subscriptions: [s('a', false), s('b', true)] }))).toEqual([
+			{ nextDeliveryAt: day(3), intervalDays: 14, volume: 750 }
+		]);
 	});
 });
 

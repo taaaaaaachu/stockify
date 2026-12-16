@@ -27,7 +27,7 @@ export interface StockItem {
 	category: string | null;
 	/**
 	 * この品目固有のリードタイム(余裕日数)。null なら全体既定値を使う。
-	 * 購入推奨日 = 枯渇予想日 − リードタイム。
+	 * 購入推奨日 = 枯渇予想日(定期便込み・ばらつきの分だけ早める)− リードタイム。
 	 */
 	leadTimeDays: number | null;
 	/**

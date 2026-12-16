@@ -552,7 +552,7 @@ export function createMcpServer(db: Db, ctx: AgentContext, clock: () => number =
 			'update_settings',
 			{
 				title: '世帯設定を変更',
-				description: '世帯のリードタイム既定値(日)を変える。購入推奨日 = 枯渇予想日 − リードタイム。',
+				description: '世帯のリードタイム既定値(日)を変える。購入推奨日は、定期便込みの枯渇予想をばらつきの分だけ早めた日からリードタイムを引いた日。',
 				inputSchema: z.object({ defaultLeadTimeDays: nonNegative }),
 				annotations: WRITE
 			},

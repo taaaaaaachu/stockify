@@ -19,10 +19,10 @@ export interface EstimateInput {
 	/** 全体既定のリードタイム(日)。 */
 	defaultLeadTimeDays: number;
 	/**
-	 * アクティブな定期便のうち最も早い次回配送日(epoch ミリ秒)。定期便が無ければ null。
-	 * この配送が枯渇予想日までに届くなら、自動補充される前提で購入推奨を出さない(ADR 0002 改訂)。
+	 * アクティブ(一時停止でない)な定期便の配送予定。将来の残量に織り込み、
+	 * 補充で足りる間は購入推奨を出さない(ADR 0001 改訂・ADR 0002 再改訂)。
 	 */
-	nextSubscriptionDeliveryAt: number | null;
+	subscriptions: SubscriptionSchedule[];
 	purchases: Purchase[];
 	ranOutEvents: RanOutEvent[];
 	adjustments: RemainingAdjustment[];
@@ -30,6 +30,16 @@ export interface EstimateInput {
 	trackingMode?: TrackingMode;
 	/** 使用イベント。手動モードでだけ残量から差し引く(推定モードでは無視)。省略時は空。 */
 	usageEvents?: UsageEvent[];
+}
+
+/** 定期便の配送予定。 */
+export interface SubscriptionSchedule {
+	/** 次回配送日(epoch ミリ秒)。 */
+	nextDeliveryAt: number;
+	/** 配送間隔(日)。0 以下なら次回の 1 回だけとみなす。 */
+	intervalDays: number;
+	/** 1 回の総量(内容量 × 個数)。 */
+	volume: number;
 }
 
 /** 推定結果。データ不足で決まらない項目は null。 */
@@ -42,7 +52,10 @@ export interface Estimate {
 	remainingClamped: number | null;
 	/** 枯渇予想日時(epoch ミリ秒)。既に枯渇なら残量が 0 になった時刻(now 以下)。null は推定不能。 */
 	depletionAt: number | null;
-	/** 購入推奨日時(epoch ミリ秒)= 枯渇予想 − リードタイム。定期便有効時や推定不能時は null。 */
+	/**
+	 * 購入推奨日時(epoch ミリ秒)。定期便込みの枯渇予想までの日数を、ばらつきの分だけ縮めてから
+	 * リードタイムを引く。定期便で足りる場合や推定不能時は null。
+	 */
 	recommendedPurchaseAt: number | null;
 }
 
@@ -77,6 +90,21 @@ export const PRIOR_WEIGHT = 1;
  * (新品を記録してから「空になった」を押しても新品を 0 にしない。ADR 0001 改訂)。
  */
 export const RANOUT_REORDER_WINDOW_MS = MS_PER_DAY;
+
+/** 定期便込みの枯渇予想を探す範囲(日)。この間に 0 にならなければ、定期便で足りるとみなす。 */
+export const SUBSCRIPTION_HORIZON_DAYS = 365;
+
+/** 定期便 1 件あたりに織り込む配送の上限(間隔が極端に短い定期便での暴走を防ぐ)。 */
+const MAX_PROJECTED_DELIVERIES = 1000;
+
+/** 購入推奨の余裕の強さ(片側 90% の標準正規分位点)。消費が速くても 9 割は間に合う。 */
+export const SAFETY_Z = 1.2816;
+
+/** 消費レートの変動係数の既定値。履歴が少ないうちはこの値へ縮める。 */
+export const CV_PRIOR = 0.2;
+
+/** CV_PRIOR の重み(観測何個分か)。 */
+export const CV_PRIOR_WEIGHT = 2;
 
 /** 1 区間(前の基準から次の基準まで)の観測: その間に消費した量・経過日数・信頼度。 */
 export interface RateInterval {
@@ -296,10 +324,77 @@ function ratePool(input: EstimateInput): { pool: RateInterval[]; fallback: RateI
 	return { pool, fallback };
 }
 
+/** 読み替え済みの入力から、レートとその推定に使ったプールを求める(内部用)。 */
+function rateWithPool(input: EstimateInput): { rate: number | null; pool: RateInterval[] } {
+	const { pool, fallback } = ratePool(input);
+	const rate = weightedRatePerDay(pool, RATE_HALFLIFE_CYCLES);
+	if (rate !== null) return { rate, pool };
+	return { rate: weightedRatePerDay(fallback, RATE_HALFLIFE_CYCLES), pool: fallback };
+}
+
 /** 読み替え済みの入力からレートを求める(内部用)。 */
 function rateOf(input: EstimateInput): number | null {
-	const { pool, fallback } = ratePool(input);
-	return weightedRatePerDay(pool, RATE_HALFLIFE_CYCLES) ?? weightedRatePerDay(fallback, RATE_HALFLIFE_CYCLES);
+	return rateWithPool(input).rate;
+}
+
+/**
+ * 観測区間ごとのレートのばらつき(変動係数)。ADR 0001 改訂。
+ *  - rᵢ = 量ᵢ / 日数ᵢ を、重み ωᵢ = wᵢ·qᵢ·日数ᵢ で平均したまわりの分散 s² と、有効サンプル数 n = (Σω)² / Σω²。
+ *  - cv² = ((n − 1)·s²/r̄² + K·CV_PRIOR²) / ((n − 1) + K)。観測が 1 つ以下なら CV_PRIOR。上限 1。
+ * 仮の値の擬似観測は観測ではないので含めない。
+ */
+export function rateVariation(pool: RateInterval[], halfLifeCycles = RATE_HALFLIFE_CYCLES): number {
+	const w = decayWeights(pool.length, halfLifeCycles);
+	const obs = pool
+		.map((x, i) => ({ r: x.volume / x.days, omega: w[i] * (x.quality ?? 1) * x.days, prior: x.prior }))
+		.filter((x) => !x.prior && x.omega > 0 && Number.isFinite(x.r));
+	const total = obs.reduce((s, x) => s + x.omega, 0);
+	if (obs.length < 2 || total <= 0) return CV_PRIOR;
+	const mean = obs.reduce((s, x) => s + x.omega * x.r, 0) / total;
+	if (mean <= 0) return CV_PRIOR;
+	const variance = obs.reduce((s, x) => s + x.omega * (x.r - mean) ** 2, 0) / total;
+	const n = total ** 2 / obs.reduce((s, x) => s + x.omega ** 2, 0);
+	const dof = Math.max(0, n - 1);
+	const cv2 = (dof * (variance / mean ** 2) + CV_PRIOR_WEIGHT * CV_PRIOR ** 2) / (dof + CV_PRIOR_WEIGHT);
+	return Math.min(1, Math.sqrt(cv2));
+}
+
+/**
+ * 定期便の配送を加えながら残量をレートで減らし、最初に 0 になる時刻を返す(ADR 0001 改訂)。
+ * 定期便があって SUBSCRIPTION_HORIZON_DAYS 以内に 0 にならなければ null(定期便で足りる)。
+ * 配送が 0 になる時刻ちょうどに届く場合は、間に合ったとみなす。
+ */
+export function projectedDepletionAt(
+	remaining: number,
+	ratePerDay: number,
+	subscriptions: SubscriptionSchedule[],
+	now: number
+): number | null {
+	const emptyAfter = (t: number, r: number) => t + (r / ratePerDay) * MS_PER_DAY;
+	if (subscriptions.length === 0) return emptyAfter(now, remaining);
+
+	const horizon = now + SUBSCRIPTION_HORIZON_DAYS * MS_PER_DAY;
+	const deliveries: { at: number; volume: number }[] = [];
+	for (const s of subscriptions) {
+		const step = s.intervalDays * MS_PER_DAY;
+		// 遅延生成がまだの過去の予定日は、今届くものとして扱う。
+		for (let t = s.nextDeliveryAt, n = 0; t <= horizon && n < MAX_PROJECTED_DELIVERIES; t += step, n++) {
+			deliveries.push({ at: Math.max(t, now), volume: s.volume });
+			if (step <= 0) break;
+		}
+	}
+	deliveries.sort((a, b) => a.at - b.at);
+
+	let t = now;
+	let r = remaining;
+	for (const d of deliveries) {
+		const empty = emptyAfter(t, r);
+		if (empty < d.at) return empty;
+		r = r - (ratePerDay * (d.at - t)) / MS_PER_DAY + d.volume;
+		t = d.at;
+	}
+	const empty = emptyAfter(t, r);
+	return empty <= horizon ? empty : null;
 }
 
 /**
@@ -428,8 +523,8 @@ function walk(input: EstimateInput, now: number): RemainingWalk | null {
  *
  * 残量 = walkRemaining による時系列ウォーク(区間ごとにその時点のレートで消費、0 下限)。
  * 枯渇予想日 = 残量 0 ならその到達時刻、正なら now + 残量 ÷ 最新レート(将来の定期便配送は織り込まない)。
- * 購入推奨日 = 枯渇予想日 − リードタイム(品目固有 > 全体既定)。
- *   ただし定期便の次回配送が枯渇予想日までに届くなら、自動補充される前提で null(ADR 0002 改訂)。
+ * 購入推奨日 = now + (定期便込みの枯渇予想 − now) / (1 + z·cv) − リードタイム(品目固有 > 全体既定)。
+ *   定期便の配送で 1 年以内に 0 にならなければ null。残量 0 なら 枯渇予想日 − リードタイム(ADR 0001 改訂)。
  * 手動モード(ADR 0013)は推定しないため、残量だけを返しレート・枯渇予想・購入推奨日は常に null。
  */
 export function estimate(input: EstimateInput, now: number): Estimate {
@@ -445,7 +540,7 @@ export function estimate(input: EstimateInput, now: number): Estimate {
 	}
 	// 未来の日付のイベントは、残量にもレートにも使わない。
 	const known = withEffectiveRanOuts(pastOnly(input, now));
-	const ratePerDay = rateOf(known);
+	const { rate: ratePerDay, pool } = rateWithPool(known);
 	const walked = walk(known, now);
 
 	if (walked === null) {
@@ -465,14 +560,18 @@ export function estimate(input: EstimateInput, now: number): Estimate {
 	}
 
 	let recommendedPurchaseAt: number | null = null;
-	if (depletionAt !== null) {
-		// 定期便の次回配送が枯渇予想日までに届くなら、補充で足りるとみなし推奨を出さない。
-		const coveredBySubscription =
-			input.nextSubscriptionDeliveryAt !== null &&
-			input.nextSubscriptionDeliveryAt <= depletionAt;
-		if (!coveredBySubscription) {
-			const leadDays = input.leadTimeDays ?? input.defaultLeadTimeDays;
-			recommendedPurchaseAt = depletionAt - leadDays * MS_PER_DAY;
+	if (depletionAt !== null && ratePerDay !== null) {
+		const leadMs = (input.leadTimeDays ?? input.defaultLeadTimeDays) * MS_PER_DAY;
+		if (remaining <= 0) {
+			// もう尽きている。推奨日は尽きた時刻からリードタイムを引いた過去の日。
+			recommendedPurchaseAt = depletionAt - leadMs;
+		} else {
+			// 定期便込みで 0 になる時刻まで(無ければ定期便で足りる)を、ばらつきの分だけ縮める。
+			const projected = projectedDepletionAt(remaining, ratePerDay, input.subscriptions, now);
+			if (projected !== null) {
+				const margin = 1 + SAFETY_Z * rateVariation(pool);
+				recommendedPurchaseAt = now + (projected - now) / margin - leadMs;
+			}
 		}
 	}
 
@@ -484,7 +583,7 @@ export function estimateInputFromItem(
 	item: Pick<StockItem, 'leadTimeDays' | 'provisionalDaysToDeplete' | 'trackingMode'>,
 	data: {
 		defaultLeadTimeDays: number;
-		nextSubscriptionDeliveryAt: number | null;
+		subscriptions: SubscriptionSchedule[];
 		purchases: Purchase[];
 		ranOutEvents: RanOutEvent[];
 		adjustments: RemainingAdjustment[];
@@ -495,7 +594,7 @@ export function estimateInputFromItem(
 		provisionalDaysToDeplete: item.provisionalDaysToDeplete,
 		leadTimeDays: item.leadTimeDays,
 		defaultLeadTimeDays: data.defaultLeadTimeDays,
-		nextSubscriptionDeliveryAt: data.nextSubscriptionDeliveryAt,
+		subscriptions: data.subscriptions,
 		purchases: data.purchases,
 		ranOutEvents: data.ranOutEvents,
 		adjustments: data.adjustments,
