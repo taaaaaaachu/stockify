@@ -427,6 +427,51 @@ function balanceCap(input: EstimateInput, rate: number, now: number): { remainin
 	return { remaining, emptyAt: remaining > 0 ? null : emptyAt };
 }
 
+/**
+ * 最後のアンカー(無ければ最初の購入の直前を 0)から、その後の購入を今のレートで 0 で止めながら
+ * たどり直した残量(ADR 0001 改訂の見直し 4)。アンカーの値をそのまま起点にするので、予備の情報は残る。
+ * 定期便の購入も、届いた量として足すだけで「直前は空」とは仮定しない。購入もアンカーも無ければ null。
+ */
+function replayFromAnchor(
+	input: EstimateInput,
+	rate: number,
+	now: number
+): { remaining: number; emptyAt: number | null } | null {
+	if (rate <= 0) return null;
+	// 同時刻は使い切り → 補正の順(ウォークと同じく補正が後に勝つ)。
+	const anchors = [
+		...input.ranOutEvents.map((e) => ({ at: e.at, value: 0, order: 0 })),
+		...input.adjustments.map((a) => ({ at: a.at, value: Math.max(0, a.remaining), order: 1 }))
+	].sort((a, b) => a.at - b.at || a.order - b.order);
+	const anchor = anchors[anchors.length - 1];
+	const purchases = [...input.purchases].sort((a, b) => a.purchasedAt - b.purchasedAt);
+	const after = anchor ? purchases.filter((p) => p.purchasedAt > anchor.at) : purchases;
+	if (!anchor && after.length === 0) return null;
+
+	let remaining = anchor ? anchor.value : 0;
+	let t = anchor ? anchor.at : after[0].purchasedAt;
+	let emptyAt: number | null = remaining > 0 ? null : t;
+	const consume = (until: number) => {
+		if (remaining > 0) {
+			const empty = t + (remaining / rate) * MS_PER_DAY;
+			if (empty <= until) {
+				remaining = 0;
+				emptyAt = empty;
+			} else {
+				remaining -= (rate * (until - t)) / MS_PER_DAY;
+			}
+		}
+		t = until;
+	};
+	for (const p of after) {
+		consume(p.purchasedAt);
+		remaining += p.volume;
+		if (remaining > 0) emptyAt = null;
+	}
+	consume(now);
+	return { remaining, emptyAt: remaining > 0 ? null : emptyAt };
+}
+
 /** 読み替え済みの入力から、レートとその推定に使ったプールを求める(内部用)。 */
 function rateWithPool(input: EstimateInput): { rate: number | null; pool: RateInterval[] } {
 	const { pool, fallback } = ratePool(input);
@@ -669,9 +714,11 @@ function walk(input: EstimateInput, now: number): RemainingWalk | null {
 		points.push({ t: now, remaining });
 	}
 
-	// 購入しか記録していない期間は、直近の収支で上限を掛ける(実在しない在庫を消す)。グラフも now で下げる。
+	// 初期のレートの誤差による「実在しない在庫」を消す上限。直近の収支(balanceCap)が使える品目(購入しか
+	// 記録しない)はそれを、使えない品目(アンカーや定期便の購入がある)は、最後のアンカーから今のレートで
+	// たどり直した残量(replayFromAnchor)を使う。ウォークより増やすことはない。グラフも now でその値まで下げる。
 	if (!manual) {
-		const cap = balanceCap(input, rate, now);
+		const cap = balanceCap(input, rate, now) ?? replayFromAnchor(input, rate, now);
 		if (cap !== null && cap.remaining < remaining) {
 			remaining = cap.remaining;
 			emptyAt = cap.emptyAt;

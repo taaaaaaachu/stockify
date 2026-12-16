@@ -842,8 +842,9 @@ describe('購入しか記録していない期間の残量(ADR 0001 改訂の見
 		expect(e.recommendedPurchaseAt === null || e.recommendedPurchaseAt > day(390 + 30)).toBe(true);
 	});
 
-	it('定期便の購入には上限を掛けない(在庫に関係なく届くので)', () => {
-		// 同じ購入履歴(仮 60 日・真 30 日)で、自分で買った場合だけ上限で残量が下がる。
+	it('定期便の購入には「直前は空」の上限(直近の収支)を掛けない(在庫に関係なく届くので)', () => {
+		// 同じ購入履歴(仮 60 日・真 30 日)。定期便でも、最初からたどり直す上限は効くが、
+		// 直近の収支の上限は掛からないので、自分で買った場合より残量が少なくなることはない。
 		const asSource = (source: Purchase['source']) =>
 			estimate(
 				baseInput({
@@ -852,7 +853,7 @@ describe('購入しか記録していない期間の残量(ADR 0001 改訂の見
 				}),
 				day(100)
 			).remaining!;
-		expect(asSource('manual')).toBeLessThan(asSource('subscription'));
+		expect(asSource('subscription')).toBeGreaterThanOrEqual(asSource('manual'));
 	});
 
 	it('購入直後の残量は、買った量から今のレートで使った量を引いた値を下回らない', () => {
@@ -864,6 +865,27 @@ describe('購入しか記録していない期間の残量(ADR 0001 改訂の見
 			expect(e.remaining!).toBeGreaterThanOrEqual(1 - 1e-9);
 			expect(e.depletionAt!).toBeGreaterThan(now);
 		}
+	});
+});
+
+describe('補正・定期便がある品目の残量(ADR 0001 改訂の見直し 4)', () => {
+	const delay = (input: EstimateInput, now: number) =>
+		(estimate(input, now).depletionAt! - (now + 30 * MS_PER_DAY)) / MS_PER_DAY;
+
+	it('初回直後に補正を 1 回入れた品目でも、購入 10 回で枯渇予想の遅れが 3 日以内', () => {
+		// 真 30 日・仮 60 日。0 日に 1 個買い、直後に「残り 1」と補正。以後 30 日ごとに 1 個。
+		const purchases = Array.from({ length: 10 }, (_, i) => purchase(i * 30, 1));
+		const input = baseInput({ purchases, adjustments: [adjust(0.01, 1)], provisionalDaysToDeplete: 60 });
+		expect(Math.abs(delay(input, day(270)))).toBeLessThanOrEqual(3);
+	});
+
+	it('初回だけ手動、以後は定期便の品目でも、10 回で遅れが 3 日以内', () => {
+		const purchases = Array.from({ length: 10 }, (_, i): Purchase => ({
+			...purchase(i * 30, 1),
+			source: i === 0 ? 'manual' : 'subscription'
+		}));
+		const input = baseInput({ purchases, provisionalDaysToDeplete: 60 });
+		expect(Math.abs(delay(input, day(270)))).toBeLessThanOrEqual(3);
 	});
 });
 
