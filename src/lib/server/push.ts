@@ -5,7 +5,7 @@ import { VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT } from '$app/env/pri
 import type { Db } from './db';
 import { pushSubscriptions, users, type PushSubscriptionRow } from './db/schema';
 import { listUserHouseholds } from './households';
-import { listBundles } from './stock';
+import { listBundles, materializeDueSubscriptions } from './stock';
 import { buildDashboard, lowStockList, shoppingList } from '#lib/domain/dashboard.js';
 import { normalizeNotifyMinute, NOTIFY_SLOT_MINUTES } from '#lib/notify-time.js';
 
@@ -122,6 +122,8 @@ export function dueItemNamesForUser(db: Db, userId: string, now: number): string
 	for (const h of listUserHouseholds(db, userId)) {
 		// 世帯ごとに通知をOFFにしていればその世帯の品目は集計しない。
 		if (!h.notifyEnabled) continue;
+		// 画面や MCP と同じく、予定日を過ぎた定期便の配送を購入として生成してから推定する。
+		materializeDueSubscriptions(db, h.id, now);
 		const bundles = listBundles(db, h.id);
 		const rows = buildDashboard(bundles, { defaultLeadTimeDays: h.defaultLeadTimeDays }, now);
 		names.push(...[...shoppingList(rows), ...lowStockList(rows)].map((r) => r.item.name));

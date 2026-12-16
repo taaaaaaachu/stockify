@@ -91,15 +91,16 @@ describe('buildRow: 状態判定', () => {
 		...over
 	});
 
-	it('次回配送が枯渇前に届く定期便品目は購入推奨対象外で ok 扱い', () => {
+	it('次回配送が枯渇前に届き、予備もある定期便品目は購入推奨対象外で ok 扱い', () => {
 		const b = bundle({
-			item: item({ provisionalDaysToDeplete: 30 }), // 枯渇30日目
-			purchases: [purchase(0, 300)],
-			subscriptions: [sub({ nextDeliveryAt: day(28) })] // 枯渇前に届く
+			item: item({ provisionalDaysToDeplete: 30 }), // 1 本で枯渇30日目
+			purchases: [purchase(0, 300), { ...purchase(0, 300), id: 'spare' }], // 予備 1 本
+			subscriptions: [sub({ nextDeliveryAt: day(28) })] // 30 日ごとに 1 本届く
 		});
 		const row = buildRow(b, settings, day(25));
 		expect(row.hasActiveSubscription).toBe(true);
-		expect(row.estimate.recommendedPurchaseAt).toBeNull();
+		const rec = row.estimate.recommendedPurchaseAt;
+		expect(rec === null || rec > day(25 + 180)).toBe(true); // 推奨日があっても半年以上先
 		expect(row.status).toBe('ok');
 	});
 

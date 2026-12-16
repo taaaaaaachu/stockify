@@ -53,7 +53,7 @@ export interface Estimate {
 	/** 枯渇予想日時(epoch ミリ秒)。既に枯渇なら残量が 0 になった時刻(now 以下)。null は推定不能。 */
 	depletionAt: number | null;
 	/**
-	 * 購入推奨日時(epoch ミリ秒)。定期便込みの枯渇予想までの日数を、ばらつきの分だけ縮めてから
+	 * 購入推奨日時(epoch ミリ秒)。ばらつきの分だけ多めに消費すると見て、定期便込みに 0 になる時刻から
 	 * リードタイムを引く。定期便で足りる場合や推定不能時は null。
 	 */
 	recommendedPurchaseAt: number | null;
@@ -79,17 +79,24 @@ export const PURCHASE_QUALITY = 0.5;
  */
 export const MERGE_FRACTION = 0.25;
 
-/** 1 つ前の区間も仮の値も無いときの、まとめる閾値(日)。 */
+/**
+ * 最初の区間(1 つ前の区間が無い)でまとめる閾値の上限(日)。仮の値があれば 仮の日数 × MERGE_FRACTION、
+ * ただしこの値を超えない。仮の値が長すぎても、本物の最初の観測をまとめて消さないため。
+ */
 export const MERGE_FALLBACK_DAYS = 7;
 
-/** 仮の値を擬似観測としてプールに入れるときの信頼度。 */
-export const PRIOR_WEIGHT = 1;
+/**
+ * 仮の値の擬似観測の長さ(日)。仮の値のレート(初回の量 ÷ 仮の日数)で、この日数ぶんの観測とみなす。
+ * 比の推定では観測の重みが日数に比例するので、仮の日数をそのまま使うと、長い仮の値ほど強く効いてしまう。
+ * 長さを固定して、仮の値の強さを品目によらず一定(2 週間分の観測)にする。仮の日数がこれより短ければそちら。
+ */
+export const PRIOR_DAYS = 14;
 
 /**
- * 「空になった」の直前この時間内に購入があれば、使い切りはその購入より前に起きたとみなす
- * (新品を記録してから「空になった」を押しても新品を 0 にしない。ADR 0001 改訂)。
+ * 残量補正の区間で、消費が負になっても観測に使う範囲(典型的な 1 回の購入量に対する割合)。
+ * 目測の誤差による小さな負は捨てると高めに偏るので残し、これより大きな負(購入の記録漏れなど)は捨てる。
  */
-export const RANOUT_REORDER_WINDOW_MS = MS_PER_DAY;
+export const ADJUSTMENT_NOISE_FRACTION = 0.5;
 
 /** 定期便込みの枯渇予想を探す範囲(日)。この間に 0 にならなければ、定期便で足りるとみなす。 */
 export const SUBSCRIPTION_HORIZON_DAYS = 365;
@@ -105,6 +112,13 @@ export const CV_PRIOR = 0.2;
 
 /** CV_PRIOR の重み(観測何個分か)。 */
 export const CV_PRIOR_WEIGHT = 2;
+
+/**
+ * 予測の期間が長いときに余裕を縮める下限(1 区間のばらつきをそのまま伸ばした場合に対する割合)。
+ * 合計の消費のばらつきは期間が長いほど相対的に小さくなるが(およそ 1/√区間数)、生活の変化のような
+ * 持続するずれは縮まないため。
+ */
+export const CV_LONG_HORIZON_FLOOR = 0.5;
 
 /** 1 区間(前の基準から次の基準まで)の観測: その間に消費した量・経過日数・信頼度。 */
 export interface RateInterval {
@@ -143,8 +157,11 @@ export function weightedRatePerDay(intervals: RateInterval[], halfLifeCycles: nu
 }
 
 /**
- * 時刻順の列で、直前との間隔が「1 つ前の区間の長さ × MERGE_FRACTION」未満の要素を前とまとめる。
- * 最初の区間では fallbackDays を閾値にする。まとめ方は combine(前, 後) が決める。
+ * 時刻順の列で、まとまりの先頭からの間隔が「1 つ前の区間の長さ × MERGE_FRACTION」未満の要素を
+ * 前とまとめる。最初の区間では fallbackDays を閾値にする。まとめ方は combine(前, 後) が決める。
+ *
+ * 間隔は、combine が残した要素の時刻ではなく、まとまりの先頭の時刻から測る。後の要素を残す
+ * まとめ方(アンカー)でも、短い周期の記録がまとまり続けて全部消える、ということが起きない。
  */
 export function mergeClose<T extends { at: number }>(
 	itemsAsc: T[],
@@ -153,19 +170,22 @@ export function mergeClose<T extends { at: number }>(
 ): T[] {
 	const out: T[] = [];
 	let prevLen: number | null = null;
+	let groupStart = 0;
 	for (const x of itemsAsc) {
 		const last = out[out.length - 1];
 		if (last === undefined) {
 			out.push(x);
+			groupStart = x.at;
 			continue;
 		}
-		const gap = (x.at - last.at) / MS_PER_DAY;
+		const gap = (x.at - groupStart) / MS_PER_DAY;
 		const threshold = prevLen !== null ? MERGE_FRACTION * prevLen : fallbackDays;
 		if (gap < threshold) {
 			out[out.length - 1] = combine(last, x);
 		} else {
 			out.push(x);
 			prevLen = gap;
+			groupStart = x.at;
 		}
 	}
 	return out;
@@ -210,14 +230,24 @@ interface Anchor {
 	value: number;
 }
 
+/** 使い切りの読み替えの窓の始まり: 押した日の前日 0:00(ローカル時刻)。 */
+export function ranOutReorderWindowStart(at: number): number {
+	const d = new Date(at);
+	d.setHours(0, 0, 0, 0);
+	d.setDate(d.getDate() - 1);
+	return d.getTime();
+}
+
 /**
- * 使い切りの実効時刻。直前 RANOUT_REORDER_WINDOW_MS 以内(同時刻を含む)に購入があれば、
+ * 使い切りの実効時刻。押した日の前日 0:00 以降(押した時刻まで、同時刻を含む)に購入があれば、
  * その中で最も早い購入の 1 ミリ秒前に起きたとみなす(ADR 0001 改訂)。
+ * 過去の日付の購入は 0:00 で記録されるため、時間の長さでなく日付で区切る(最大 48 時間)。
  */
 export function effectiveRanOutAt(at: number, purchases: Purchase[]): number {
+	const windowStart = ranOutReorderWindowStart(at);
 	let earliest = Infinity;
 	for (const p of purchases) {
-		if (p.purchasedAt <= at && p.purchasedAt >= at - RANOUT_REORDER_WINDOW_MS) {
+		if (p.purchasedAt <= at && p.purchasedAt >= windowStart) {
 			earliest = Math.min(earliest, p.purchasedAt);
 		}
 	}
@@ -245,20 +275,35 @@ function pastOnly(input: EstimateInput, now: number): EstimateInput {
 	};
 }
 
-/** 仮の値の擬似観測(初回の量を仮の日数で使った)。仮の値が無ければ空。 */
+/**
+ * 仮の値の擬似観測。レートは 初回の量 ÷ 仮の日数 のまま、長さを PRIOR_DAYS に固定する
+ * (ガンマ事前分布 rate ~ Γ(r_prov·τ, τ) に相当)。仮の値が無ければ空。
+ */
 function priorObservation(input: EstimateInput, purchasesAsc: Purchase[]): RateInterval[] {
-	const days = input.provisionalDaysToDeplete;
+	const provisional = input.provisionalDaysToDeplete;
 	const first = purchasesAsc[0];
-	if (days === null || days <= 0 || first === undefined || first.volume <= 0) return [];
-	return [{ days, volume: first.volume, quality: PRIOR_WEIGHT, prior: true }];
+	if (provisional === null || provisional <= 0 || first === undefined || first.volume <= 0) return [];
+	const days = Math.min(provisional, PRIOR_DAYS);
+	return [{ days, volume: (first.volume * days) / provisional, prior: true }];
+}
+
+/** 典型的な 1 回の購入量(中央値)。購入が無ければ 0。 */
+function typicalPurchaseVolume(purchases: Purchase[]): number {
+	const v = purchases.map((p) => p.volume).sort((a, b) => a - b);
+	if (v.length === 0) return 0;
+	const mid = Math.floor(v.length / 2);
+	return v.length % 2 === 1 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
 }
 
 /**
  * 隣り合うアンカーの区間から消費の観測を作る。
  * 消費量 = 始点の残量 + (始点, 終点] の購入 − 終点の残量。日数は、始点が 0 なら区間内で最初に買った
- * 時刻から(空のあいだを数えない)、それ以外は始点から。使えない区間(始点 0 で購入なし、消費が負)は除く。
+ * 時刻から(空のあいだを数えない)、それ以外は始点から。
+ * 始点 0 で購入の無い区間は除く。消費が負の区間は、目測の誤差の範囲(典型的な購入量 ×
+ * ADJUSTMENT_NOISE_FRACTION)なら残し(捨てると高めに偏る)、それより大きければ購入の記録漏れとみなして除く。
  */
 function anchorIntervals(anchorsAsc: Anchor[], purchasesAsc: Purchase[]): RateInterval[] {
+	const noise = ADJUSTMENT_NOISE_FRACTION * typicalPurchaseVolume(purchasesAsc);
 	const intervals: RateInterval[] = [];
 	for (let i = 1; i < anchorsAsc.length; i++) {
 		const lo = anchorsAsc[i - 1];
@@ -272,7 +317,7 @@ function anchorIntervals(anchorsAsc: Anchor[], purchasesAsc: Purchase[]): RateIn
 			start = inside[0].purchasedAt;
 		}
 		const days = (hi.at - start) / MS_PER_DAY;
-		if (days <= 0 || volume < 0) continue;
+		if (days <= 0 || volume < -noise) continue;
 		intervals.push({ days, volume, quality: 1 });
 	}
 	return intervals;
@@ -293,7 +338,9 @@ function ratePool(input: EstimateInput): { pool: RateInterval[]; fallback: RateI
 	const prior = priorObservation(input, purchases);
 	const provisional = input.provisionalDaysToDeplete;
 	const fallbackDays =
-		provisional !== null && provisional > 0 ? MERGE_FRACTION * provisional : MERGE_FALLBACK_DAYS;
+		provisional !== null && provisional > 0
+			? Math.min(MERGE_FRACTION * provisional, MERGE_FALLBACK_DAYS)
+			: MERGE_FALLBACK_DAYS;
 	const events = coalescePurchasesByTime(purchases);
 
 	// 購入区間だけのプール(アンカー区間が無いとき・使えないときの受け皿)。
@@ -339,8 +386,9 @@ function rateOf(input: EstimateInput): number | null {
 
 /**
  * 観測区間ごとのレートのばらつき(変動係数)。ADR 0001 改訂。
- *  - rᵢ = 量ᵢ / 日数ᵢ を、重み ωᵢ = wᵢ·qᵢ·日数ᵢ で平均したまわりの分散 s² と、有効サンプル数 n = (Σω)² / Σω²。
- *  - cv² = ((n − 1)·s²/r̄² + K·CV_PRIOR²) / ((n − 1) + K)。観測が 1 つ以下なら CV_PRIOR。上限 1。
+ *  - rᵢ = 量ᵢ / 日数ᵢ を、重み ωᵢ = wᵢ·qᵢ·日数ᵢ で平均したまわりの分散 s²(Σω で割る)と、
+ *    有効サンプル数 n = (Σω)² / Σω²。不偏な分散は n/(n − 1)·s² なので、その (n − 1) 個分として
+ *    cv² = (n·s²/r̄² + K·CV_PRIOR²) / ((n − 1) + K)。観測が 1 つ以下なら CV_PRIOR。上限 1。
  * 仮の値の擬似観測は観測ではないので含めない。
  */
 export function rateVariation(pool: RateInterval[], halfLifeCycles = RATE_HALFLIFE_CYCLES): number {
@@ -355,46 +403,96 @@ export function rateVariation(pool: RateInterval[], halfLifeCycles = RATE_HALFLI
 	const variance = obs.reduce((s, x) => s + x.omega * (x.r - mean) ** 2, 0) / total;
 	const n = total ** 2 / obs.reduce((s, x) => s + x.omega ** 2, 0);
 	const dof = Math.max(0, n - 1);
-	const cv2 = (dof * (variance / mean ** 2) + CV_PRIOR_WEIGHT * CV_PRIOR ** 2) / (dof + CV_PRIOR_WEIGHT);
+	const cv2 = (n * (variance / mean ** 2) + CV_PRIOR_WEIGHT * CV_PRIOR ** 2) / (dof + CV_PRIOR_WEIGHT);
 	return Math.min(1, Math.sqrt(cv2));
 }
 
+/** 観測区間の典型的な長さ(日)。recency 減衰 × 信頼度で加重した平均。観測が無ければ null。 */
+export function typicalIntervalDays(pool: RateInterval[], halfLifeCycles = RATE_HALFLIFE_CYCLES): number | null {
+	const w = decayWeights(pool.length, halfLifeCycles);
+	let sw = 0;
+	let sd = 0;
+	pool.forEach((x, i) => {
+		if (x.prior) return;
+		const wq = w[i] * (x.quality ?? 1);
+		sw += wq;
+		sd += wq * x.days;
+	});
+	return sw > 0 ? sd / sw : null;
+}
+
 /**
- * 定期便の配送を加えながら残量をレートで減らし、最初に 0 になる時刻を返す(ADR 0001 改訂)。
+ * days 日先までの合計の消費のばらつきを、「1 区間のばらつき × 何日分か」で表した日数 g(days)。
+ * 合計の消費の標準偏差 ≈ cv·r̂·g(days)。
+ *  - 1 区間(intervalDays)以内なら days そのもの(1 区間ぶんのばらつきがそのまま効く)。
+ *  - それより先は、独立な区間が積み重なるので √(intervalDays·days) に縮む。ただし生活の変化のような
+ *    持続するずれに備え、CV_LONG_HORIZON_FLOOR·days を下回らない。
+ *  - 区間の長さが分からなければ days のまま(縮めない)。
+ * days について単調増加で、1 区間のところで連続。
+ */
+export function spreadDays(days: number, intervalDays: number | null): number {
+	if (intervalDays === null || intervalDays <= 0 || days <= intervalDays) return days;
+	return Math.max(CV_LONG_HORIZON_FLOOR * days, Math.sqrt(intervalDays * days));
+}
+
+/**
+ * 定期便の配送を加えながら残量を減らし、最初に 0 になる時刻を返す(ADR 0001 改訂)。
+ * consumption はレート(volume/日、線形に減る)か、now からの日数 → それまでの合計の消費量(単調増加)。
  * 定期便があって SUBSCRIPTION_HORIZON_DAYS 以内に 0 にならなければ null(定期便で足りる)。
  * 配送が 0 になる時刻ちょうどに届く場合は、間に合ったとみなす。
+ * 予定日を過ぎた(遅延生成がまだの)配送は、今届くものとして扱う。
  */
 export function projectedDepletionAt(
 	remaining: number,
-	ratePerDay: number,
+	consumption: number | ((days: number) => number),
 	subscriptions: SubscriptionSchedule[],
 	now: number
 ): number | null {
-	const emptyAfter = (t: number, r: number) => t + (r / ratePerDay) * MS_PER_DAY;
-	if (subscriptions.length === 0) return emptyAfter(now, remaining);
+	const consumed = typeof consumption === 'number' ? (d: number) => consumption * d : consumption;
+	// [lo, hi] 日の間で stock − consumed が 0 になる日。線形なら式で、そうでなければ二分法で求める。
+	const solve = (stock: number, lo: number, hi: number): number => {
+		if (typeof consumption === 'number') return stock / consumption;
+		for (let i = 0; i < 100; i++) {
+			const mid = (lo + hi) / 2;
+			if (stock - consumed(mid) > 0) lo = mid;
+			else hi = mid;
+		}
+		return hi;
+	};
+	const at = (days: number) => now + days * MS_PER_DAY;
 
-	const horizon = now + SUBSCRIPTION_HORIZON_DAYS * MS_PER_DAY;
-	const deliveries: { at: number; volume: number }[] = [];
+	if (subscriptions.length === 0) {
+		if (remaining <= 0) return now;
+		if (typeof consumption === 'number') return consumption > 0 ? at(remaining / consumption) : null;
+		let hi = 1;
+		while (remaining - consumed(hi) > 0) {
+			hi *= 2;
+			if (hi > 1e6) return null;
+		}
+		return at(solve(remaining, 0, hi));
+	}
+
+	const horizonDays = SUBSCRIPTION_HORIZON_DAYS;
+	const deliveries: { days: number; volume: number }[] = [];
 	for (const s of subscriptions) {
 		const step = s.intervalDays * MS_PER_DAY;
-		// 遅延生成がまだの過去の予定日は、今届くものとして扱う。
-		for (let t = s.nextDeliveryAt, n = 0; t <= horizon && n < MAX_PROJECTED_DELIVERIES; t += step, n++) {
-			deliveries.push({ at: Math.max(t, now), volume: s.volume });
+		for (let t = s.nextDeliveryAt, n = 0; t <= at(horizonDays) && n < MAX_PROJECTED_DELIVERIES; t += step, n++) {
+			deliveries.push({ days: Math.max(0, (t - now) / MS_PER_DAY), volume: s.volume });
 			if (step <= 0) break;
 		}
 	}
-	deliveries.sort((a, b) => a.at - b.at);
+	deliveries.sort((a, b) => a.days - b.days);
 
-	let t = now;
-	let r = remaining;
+	// stock = 今の残量 + それまでに届いた量。消費は now からの合計で比べる。
+	let stock = remaining;
+	let lo = 0;
 	for (const d of deliveries) {
-		const empty = emptyAfter(t, r);
-		if (empty < d.at) return empty;
-		r = r - (ratePerDay * (d.at - t)) / MS_PER_DAY + d.volume;
-		t = d.at;
+		if (stock - consumed(d.days) < 0) return at(solve(stock, lo, d.days));
+		stock += d.volume;
+		lo = d.days;
 	}
-	const empty = emptyAfter(t, r);
-	return empty <= horizon ? empty : null;
+	if (stock - consumed(horizonDays) > 0) return null;
+	return at(solve(stock, lo, horizonDays));
 }
 
 /**
@@ -523,8 +621,9 @@ function walk(input: EstimateInput, now: number): RemainingWalk | null {
  *
  * 残量 = walkRemaining による時系列ウォーク(区間ごとにその時点のレートで消費、0 下限)。
  * 枯渇予想日 = 残量 0 ならその到達時刻、正なら now + 残量 ÷ 最新レート(将来の定期便配送は織り込まない)。
- * 購入推奨日 = now + (定期便込みの枯渇予想 − now) / (1 + z·cv) − リードタイム(品目固有 > 全体既定)。
- *   定期便の配送で 1 年以内に 0 にならなければ null。残量 0 なら 枯渇予想日 − リードタイム(ADR 0001 改訂)。
+ * 購入推奨日 = 合計の消費を上側 90% 点 r̂·(t + z·cv·g(t)) で見積もって定期便込みに 0 になる時刻
+ *   − リードタイム(品目固有 > 全体既定)。g は spreadDays。1 年以内に 0 にならなければ null(定期便で足りる)。
+ *   残量 0 なら 枯渇予想日 − リードタイム(ADR 0001 改訂)。
  * 手動モード(ADR 0013)は推定しないため、残量だけを返しレート・枯渇予想・購入推奨日は常に null。
  */
 export function estimate(input: EstimateInput, now: number): Estimate {
@@ -566,12 +665,14 @@ export function estimate(input: EstimateInput, now: number): Estimate {
 			// もう尽きている。推奨日は尽きた時刻からリードタイムを引いた過去の日。
 			recommendedPurchaseAt = depletionAt - leadMs;
 		} else {
-			// 定期便込みで 0 になる時刻まで(無ければ定期便で足りる)を、ばらつきの分だけ縮める。
-			const projected = projectedDepletionAt(remaining, ratePerDay, input.subscriptions, now);
-			if (projected !== null) {
-				const margin = 1 + SAFETY_Z * rateVariation(pool);
-				recommendedPurchaseAt = now + (projected - now) / margin - leadMs;
-			}
+			// 余裕は消費量に掛ける: 各時点までの合計の消費の上側 90% 点で、定期便込みに 0 になる時刻を出す。
+			// 定期便があると枯渇時刻は消費に対して非線形なので、時間を縮めるのでは足りない。
+			const cv = rateVariation(pool);
+			const intervalDays = typicalIntervalDays(pool) ?? input.provisionalDaysToDeplete;
+			const fastConsumption = (days: number) =>
+				ratePerDay * (days + SAFETY_Z * cv * spreadDays(days, intervalDays));
+			const fastAt = projectedDepletionAt(remaining, fastConsumption, input.subscriptions, now);
+			if (fastAt !== null) recommendedPurchaseAt = fastAt - leadMs;
 		}
 	}
 
