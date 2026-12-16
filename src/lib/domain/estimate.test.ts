@@ -708,12 +708,23 @@ describe('rateVariation: レートのばらつき', () => {
 });
 
 describe('spreadDays: 合計の消費のばらつき', () => {
-	it('1 区間以内は日数そのもの、その先は √ で伸び、下限は日数の半分', () => {
+	it('1 区間以内は日数そのもの、その先は持続するずれと独立なばらつきの二乗和', () => {
 		expect(spreadDays(20, 30)).toBe(20);
-		expect(spreadDays(30, 30)).toBe(30);
-		expect(spreadDays(120, 30)).toBeCloseTo(60, 10); // √(30·120)
-		expect(spreadDays(3000, 30)).toBeCloseTo(1500, 10); // 下限 0.5·3000
+		expect(spreadDays(30, 30)).toBe(30); // 1 区間で連続
+		// √(0.25·120² + 0.75·30·120)
+		expect(spreadDays(120, 30)).toBeCloseTo(Math.sqrt(0.25 * 120 * 120 + 0.75 * 30 * 120), 10);
+		// 十分先では持続するずれ(0.5·日数)が支配する
+		expect(spreadDays(30000, 30) / 15000).toBeCloseTo(1, 2);
 		expect(spreadDays(3000, null)).toBe(3000);
+	});
+
+	it('単調増加', () => {
+		let prev = 0;
+		for (let d = 1; d <= 1000; d += 7) {
+			const g = spreadDays(d, 30);
+			expect(g).toBeGreaterThan(prev);
+			prev = g;
+		}
 	});
 });
 
@@ -779,5 +790,49 @@ describe('残量補正の誤差', () => {
 				baseInput({ purchases, adjustments: days.map((d, i) => adjust(d, truth(d) + sign * (i % 2 === 0 ? 1.5 : -1.5))) })
 			)!;
 		expect((rateWith(1) + rateWith(-1)) / 2).toBeCloseTo(0.2, 6);
+	});
+});
+
+describe('購入しか記録していない期間の残量(ADR 0001 改訂の見直し 2)', () => {
+	// 空になったら 1 個買う人(真の周期 30 日)。仮の値は 60 日と長めに外れている。
+	const history = (n: number) => Array.from({ length: n }, (_, i) => purchase(i * 30, 1));
+
+	it('仮 60 日・真 30 日・購入 10 件で、枯渇予想の遅れが 3 日以内', () => {
+		const now = day(9 * 30); // 10 件目を買った直後
+		const e = estimate(baseInput({ purchases: history(10), provisionalDaysToDeplete: 60 }), now);
+		const trueDepletion = now + 30 * MS_PER_DAY;
+		expect(Math.abs(e.depletionAt! - trueDepletion) / MS_PER_DAY).toBeLessThanOrEqual(3);
+	});
+
+	it('残量の上限は下げる向きにだけ働き、グラフの末尾も同じ値になる', () => {
+		const input = baseInput({ purchases: history(10), provisionalDaysToDeplete: 60 });
+		const now = day(9 * 30 + 10);
+		const walk = walkRemaining(input, now)!;
+		expect(walk.points[walk.points.length - 1]).toEqual({ t: now, remaining: walk.remaining });
+		expect(walk.remaining).toBeCloseTo(1 - 10 / 30, 1);
+	});
+
+	it('まとめ買いは残量を削らない(買った分はそのまま残る)', () => {
+		const purchases = [...history(6), purchase(150 + 1, 6, 'bulk')];
+		const e = estimate(baseInput({ purchases }), day(152));
+		// 150 日に 1 個、151 日に 6 個 → 2 日で 1/15 ほど使って約 6.93。
+		expect(e.remaining).toBeCloseTo(7 - 2 / 30, 1);
+	});
+
+	it('アンカーの後の購入が 3 回に満たなければ、アンカーからのウォークを使う', () => {
+		// 補正で 5 と測った直後の 1 回の購入は、上限を掛けない(補正の情報を捨てない)。
+		const input = baseInput({
+			purchases: [purchase(0, 1), purchase(30, 1), purchase(61, 1)],
+			adjustments: [adjust(60, 5)]
+		});
+		expect(walkRemaining(input, day(61))!.remaining).toBeCloseTo(6, 1);
+	});
+});
+
+describe('仮の値の強さは最大 1 区間分', () => {
+	it('周期 5 日・仮 30 日でも、購入 6 件でほぼ真の値(0.2)', () => {
+		const purchases = Array.from({ length: 6 }, (_, i) => purchase(i * 5, 1));
+		const rate = consumptionRatePerDay(baseInput({ purchases, provisionalDaysToDeplete: 30 }))!;
+		expect(rate).toBeGreaterThan(0.18);
 	});
 });

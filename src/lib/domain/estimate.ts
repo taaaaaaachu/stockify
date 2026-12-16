@@ -114,11 +114,16 @@ export const CV_PRIOR = 0.2;
 export const CV_PRIOR_WEIGHT = 2;
 
 /**
- * 予測の期間が長いときに余裕を縮める下限(1 区間のばらつきをそのまま伸ばした場合に対する割合)。
- * 合計の消費のばらつきは期間が長いほど相対的に小さくなるが(およそ 1/√区間数)、生活の変化のような
- * 持続するずれは縮まないため。
+ * レートのばらつきのうち、持続するずれ(生活の変化など、期間が長くても縮まない成分)の割合 ρ。
+ * 残り 1 − ρ² は区間ごとに独立なばらつきで、期間が長いほど相対的に小さくなる。spreadDays で使う。
  */
-export const CV_LONG_HORIZON_FLOOR = 0.5;
+export const PERSISTENT_SPREAD_FRACTION = 0.5;
+
+/**
+ * 購入しか記録していない期間の残量に上限を掛けるとき、さかのぼる(まとめた後の)購入の回数。
+ * 直近この回数分の「買った量 − 今のレートで使った量」を残量の上限にする。
+ */
+export const BALANCE_PURCHASES = 3;
 
 /** 1 区間(前の基準から次の基準まで)の観測: その間に消費した量・経過日数・信頼度。 */
 export interface RateInterval {
@@ -336,15 +341,11 @@ function anchorIntervals(anchorsAsc: Anchor[], purchasesAsc: Purchase[]): RateIn
 function ratePool(input: EstimateInput): { pool: RateInterval[]; fallback: RateInterval[] } {
 	const purchases = [...input.purchases].sort((a, b) => a.purchasedAt - b.purchasedAt);
 	const prior = priorObservation(input, purchases);
-	const provisional = input.provisionalDaysToDeplete;
-	const fallbackDays =
-		provisional !== null && provisional > 0
-			? Math.min(MERGE_FRACTION * provisional, MERGE_FALLBACK_DAYS)
-			: MERGE_FALLBACK_DAYS;
+	const fallbackDays = firstMergeDays(input);
 	const events = coalescePurchasesByTime(purchases);
 
 	// 購入区間だけのプール(アンカー区間が無いとき・使えないときの受け皿)。
-	const fallback = [...prior, ...purchaseIntervals(mergePurchases(events, fallbackDays), 1)];
+	const fallback = capPrior([...prior, ...purchaseIntervals(mergePurchases(events, fallbackDays), 1)]);
 
 	// 同時刻は使い切り → 補正の順(ウォークでも補正が後に勝つ)。
 	const anchors = mergeClose(
@@ -362,13 +363,61 @@ function ratePool(input: EstimateInput): { pool: RateInterval[]; fallback: RateI
 	const last = anchors[anchors.length - 1].at;
 	const head = mergePurchases(events.filter((e) => e.at < first), fallbackDays);
 	const tail = mergePurchases(events.filter((e) => e.at > last), fallbackDays);
-	const pool = [
+	const pool = capPrior([
 		...prior,
 		...purchaseIntervals(head, PURCHASE_QUALITY),
 		...anchored,
 		...purchaseIntervals(tail, PURCHASE_QUALITY)
-	];
+	]);
 	return { pool, fallback };
+}
+
+/**
+ * 観測があれば、仮の値の擬似観測の長さを観測区間の典型的な長さまで縮める(強さを最大 1 区間分にする)。
+ * 短い周期の品目で、外れた仮の値が何サイクルも残らないようにする。レートは仮の値のまま。
+ */
+function capPrior(pool: RateInterval[]): RateInterval[] {
+	const typical = typicalIntervalDays(pool);
+	if (typical === null) return pool;
+	return pool.map((x) =>
+		x.prior && x.days > typical ? { ...x, days: typical, volume: (x.volume * typical) / x.days } : x
+	);
+}
+
+/** 最初の区間でまとめる閾値(日)。 */
+function firstMergeDays(input: EstimateInput): number {
+	const provisional = input.provisionalDaysToDeplete;
+	return provisional !== null && provisional > 0
+		? Math.min(MERGE_FRACTION * provisional, MERGE_FALLBACK_DAYS)
+		: MERGE_FALLBACK_DAYS;
+}
+
+/**
+ * 購入しか記録していない期間の残量の上限(ADR 0001 改訂の見直し 2)。
+ * 最後のアンカーより後の購入を(レート推定と同じく)まとめ、直近 BALANCE_PURCHASES 回の購入の合計から、
+ * その最初の購入から now までを今のレートで使った量を引く(その購入の直前はほぼ空だったとみなす。
+ * 購入間隔からレートを出すときと同じ仮定)。ウォークは遡らないので、初期のレートの誤差が「実在しない在庫」
+ * として残り続ける。この上限で、それを直近の収支に合わせて消す。
+ * アンカーがあり、その後の購入が BALANCE_PURCHASES 回に満たなければ、アンカーからのウォークを信じて null。
+ * アンカーが無ければ購入 2 回から使う。
+ */
+function balanceCap(input: EstimateInput, rate: number, now: number): { remaining: number; emptyAt: number | null } | null {
+	if (rate <= 0) return null;
+	const anchorTimes = [...input.ranOutEvents.map((e) => e.at), ...input.adjustments.map((a) => a.at)];
+	const lastAnchor = anchorTimes.length > 0 ? Math.max(...anchorTimes) : null;
+	const purchases = [...input.purchases].sort((a, b) => a.purchasedAt - b.purchasedAt);
+	const events = mergePurchases(
+		coalescePurchasesByTime(purchases).filter((e) => lastAnchor === null || e.at > lastAnchor),
+		firstMergeDays(input)
+	);
+	const needed = lastAnchor === null ? 2 : BALANCE_PURCHASES;
+	if (events.length < needed) return null;
+	const recent = events.slice(-BALANCE_PURCHASES);
+	const start = recent[0].at;
+	const bought = recent.reduce((sum, e) => sum + e.volume, 0);
+	const remaining = bought - (rate * (now - start)) / MS_PER_DAY;
+	if (remaining > 0) return { remaining, emptyAt: null };
+	return { remaining: 0, emptyAt: start + (bought / rate) * MS_PER_DAY };
 }
 
 /** 読み替え済みの入力から、レートとその推定に使ったプールを求める(内部用)。 */
@@ -425,14 +474,14 @@ export function typicalIntervalDays(pool: RateInterval[], halfLifeCycles = RATE_
  * days 日先までの合計の消費のばらつきを、「1 区間のばらつき × 何日分か」で表した日数 g(days)。
  * 合計の消費の標準偏差 ≈ cv·r̂·g(days)。
  *  - 1 区間(intervalDays)以内なら days そのもの(1 区間ぶんのばらつきがそのまま効く)。
- *  - それより先は、独立な区間が積み重なるので √(intervalDays·days) に縮む。ただし生活の変化のような
- *    持続するずれに備え、CV_LONG_HORIZON_FLOOR·days を下回らない。
+ *  - それより先は、持続するずれ(割合 ρ、日数に比例)と、区間ごとに独立なばらつき(√ で伸びる)の
+ *    二乗和: √(ρ²·days² + (1 − ρ²)·intervalDays·days)。1 区間のところで days と一致して連続、単調増加。
  *  - 区間の長さが分からなければ days のまま(縮めない)。
- * days について単調増加で、1 区間のところで連続。
  */
 export function spreadDays(days: number, intervalDays: number | null): number {
 	if (intervalDays === null || intervalDays <= 0 || days <= intervalDays) return days;
-	return Math.max(CV_LONG_HORIZON_FLOOR * days, Math.sqrt(intervalDays * days));
+	const rho2 = PERSISTENT_SPREAD_FRACTION ** 2;
+	return Math.sqrt(rho2 * days * days + (1 - rho2) * intervalDays * days);
 }
 
 /**
@@ -611,6 +660,16 @@ function walk(input: EstimateInput, now: number): RemainingWalk | null {
 	if (now > lastT) {
 		consumeUntil(now);
 		points.push({ t: now, remaining });
+	}
+
+	// 購入しか記録していない期間は、直近の収支で上限を掛ける(実在しない在庫を消す)。グラフも now で下げる。
+	if (!manual) {
+		const cap = balanceCap(input, rate, now);
+		if (cap !== null && cap.remaining < remaining) {
+			remaining = cap.remaining;
+			emptyAt = cap.emptyAt;
+			points.push({ t: now, remaining });
+		}
 	}
 
 	return { points, remaining, emptyAt };

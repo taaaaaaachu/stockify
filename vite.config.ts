@@ -27,6 +27,8 @@ export default defineConfig({
 		})
 	],
 	test: {
-		include: ['src/**/*.{test,spec}.{js,ts}']
+		include: ['src/**/*.{test,spec}.{js,ts}'],
+		// 日付の判定(「空になった」の読み替えの窓など)はローカル時刻に依存する。本番(Asia/Tokyo)にそろえる。
+		env: { TZ: 'Asia/Tokyo' }
 	}
 });
