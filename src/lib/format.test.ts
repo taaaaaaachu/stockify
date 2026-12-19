@@ -6,7 +6,8 @@ import {
 	formatDaysUntil,
 	formatDepletion,
 	localDateInput,
-	dateInputToTimestamp
+	dateInputToTimestamp,
+	formatAxisTime
 } from './format';
 import { MS_PER_DAY } from '#lib/domain/estimate.js';
 
@@ -80,5 +81,20 @@ describe('dateInputToTimestamp', () => {
 	it('過去日はその日のローカル0:00を返す', () => {
 		const now = new Date(2026, 6, 5, 21, 0, 0);
 		expect(dateInputToTimestamp('2026-07-01', now)).toBe(new Date(2026, 6, 1, 0, 0, 0).getTime());
+	});
+});
+
+describe('formatAxisTime', () => {
+	const ms = new Date(2026, 6, 5, 9, 3).getTime(); // 2026/07/05 09:03 ローカル
+
+	it('2 日未満の幅では MM/DD HH:mm', () => {
+		expect(formatAxisTime(ms, 60 * 60 * 1000)).toBe('07/05 09:03');
+		expect(formatAxisTime(ms, 2 * MS_PER_DAY - 1)).toBe('07/05 09:03');
+	});
+	it('2 日以上の幅では YYYY/MM/DD', () => {
+		expect(formatAxisTime(ms, 2 * MS_PER_DAY)).toBe('2026/07/05');
+	});
+	it('有限でない時刻は —', () => {
+		expect(formatAxisTime(Number.NaN, MS_PER_DAY)).toBe('—');
 	});
 });

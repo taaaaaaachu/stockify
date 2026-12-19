@@ -64,3 +64,14 @@ export function dateInputToTimestamp(dateStr: string, now: Date = new Date()): n
 	const t = new Date(`${dateStr}T00:00:00`).getTime();
 	return Number.isFinite(t) ? t : now.getTime();
 }
+
+/**
+ * グラフ軸の時刻ラベル。表示幅が 2 日未満なら「MM/DD HH:mm」、それ以上なら「YYYY/MM/DD」(ローカルタイム)。
+ */
+export function formatAxisTime(ms: number, spanMs: number): string {
+	if (!Number.isFinite(ms)) return '—';
+	if (spanMs >= 2 * MS_PER_DAY) return formatDate(ms);
+	const d = new Date(ms);
+	const pad = (n: number) => String(n).padStart(2, '0');
+	return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
