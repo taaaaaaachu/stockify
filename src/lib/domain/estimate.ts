@@ -716,13 +716,23 @@ function walk(input: EstimateInput, now: number): RemainingWalk | null {
 
 	// 初期のレートの誤差による「実在しない在庫」を消す上限。直近の収支(balanceCap)が使える品目(購入しか
 	// 記録しない)はそれを、使えない品目(アンカーや定期便の購入がある)は、最後のアンカーから今のレートで
-	// たどり直した残量(replayFromAnchor)を使う。ウォークより増やすことはない。グラフも now でその値まで下げる。
+	// たどり直した残量(replayFromAnchor)を使う。ウォークより増やすことはない。
+	// グラフは now に縦の段差を入れず(拡大すると現在でガクッと落ちて見えるため)、最後のイベントから
+	// now までの線分の終点をその値に差し替えて、その区間で滑らかにつなぐ。
 	if (!manual) {
 		const cap = balanceCap(input, rate, now) ?? replayFromAnchor(input, rate, now);
 		if (cap !== null && cap.remaining < remaining) {
 			remaining = cap.remaining;
 			emptyAt = cap.emptyAt;
-			points.push({ t: now, remaining });
+			const last = points[points.length - 1];
+			const lastEventT = events[events.length - 1].t;
+			if (now > lastEventT && last.t === now) {
+				// 上限を下回っていれば 0 到達点は無い(区間中に 0 なら上限は掛からない)ので、末尾だけ差し替えればよい。
+				last.remaining = remaining;
+			} else {
+				// イベントがちょうど now にあって線分が無いときだけ段差にする。
+				points.push({ t: now, remaining });
+			}
 		}
 	}
 

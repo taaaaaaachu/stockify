@@ -812,6 +812,15 @@ describe('購入しか記録していない期間の残量(ADR 0001 改訂の見
 		expect(walk.remaining).toBeCloseTo(1 - 10 / 30, 1);
 	});
 
+	it('上限を掛けてもグラフの現在に縦の段差を入れない(最後のイベントから滑らかにつなぐ)', () => {
+		const input = baseInput({ purchases: history(10), provisionalDaysToDeplete: 60 });
+		const now = day(9 * 30 + 10);
+		const { points, remaining } = walkRemaining(input, now)!;
+		expect(points.filter((pt) => pt.t === now)).toEqual([{ t: now, remaining }]);
+		// 末尾の線分は最後の購入の直後から始まる。
+		expect(points[points.length - 2].t).toBe(day(9 * 30));
+	});
+
 	it('まとめ買いは残量を削らない(買った分はそのまま残る)', () => {
 		const purchases = [...history(6), purchase(150 + 1, 6, 'bulk')];
 		const e = estimate(baseInput({ purchases }), day(152));
